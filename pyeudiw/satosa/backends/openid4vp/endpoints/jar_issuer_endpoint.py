@@ -5,6 +5,21 @@ from pyeudiw.satosa.backends.openid4vp.endpoints.vp_base_endpoint import (
 )
 from pyeudiw.satosa.utils.response import JsonResponse
 
+# JWK members that carry private key material (RFC 7518 sections 6.2.2, 6.3.2, 6.4)
+PRIVATE_JWK_MEMBERS = frozenset({"d", "p", "q", "dp", "dq", "qi", "oth", "k"})
+
+
+def public_jwk(jwk: dict) -> dict | None:
+    """
+    Return a copy of `jwk` without private key members.
+
+    Symmetric keys (kty "oct") have no public part and are dropped (None).
+    Public members such as kid, use and alg are preserved.
+    """
+    if jwk.get("kty") == "oct":
+        return None
+    return {k: v for k, v in jwk.items() if k not in PRIVATE_JWK_MEMBERS}
+
 
 class JarIssuerMetadataHandler(VPBaseEndpoint):
 
@@ -68,8 +83,13 @@ class JarIssuerMetadataHandler(VPBaseEndpoint):
                 }
         """
 
-        jwks = self.config.get("metadata_jwks", [])
-        
+        # metadata_jwks holds the verifier's PRIVATE keys (request object
+        # signing, response decryption): only the public members may be served.
+        jwks = [
+            pub for pub in (public_jwk(k) for k in self.config.get("metadata_jwks", []))
+            if pub is not None
+        ]
+
         return {
             "jwks": jwks
         }
