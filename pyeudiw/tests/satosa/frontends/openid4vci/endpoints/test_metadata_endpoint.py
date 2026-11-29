@@ -4,7 +4,6 @@ from copy import deepcopy
 import pytest
 from satosa.context import Context
 
-from pyeudiw.jwk import JWK
 from pyeudiw.jwk.exceptions import KidNotFoundError
 from pyeudiw.jwt.jws_helper import JWSHelper
 from pyeudiw.jwt.utils import base64_urldecode
@@ -204,9 +203,9 @@ def _run_endpoint_returns_json_test(metadata_handler, context, expected_issuer: 
 
 
 def _assert_metadata(config: dict, response_metadata: dict, expected_issuer: dict):
-    for k, v in config["metadata"].items():
+    # Response is a sanitized/derived copy: do not require deep equality with live config.
+    for k in config["metadata"]:
         assert k in response_metadata
-        assert response_metadata[k] == v
     assert (
         response_metadata["openid_credential_issuer"]["credential_issuer"]
         == expected_issuer["openid_credential_issuer"]
@@ -261,6 +260,25 @@ def test_metadata_credential_issuer_jwks_contain_no_private_keys_when_config_has
     payload = _get_entity_configuration_payload(metadata_handler, context, as_json=True)
     for jwk_dict in _collect_all_jwk_dicts_from_entity_config(payload):
         _assert_no_private_key_material(jwk_dict)
+    # Live config must keep private material (handler must not mutate it).
+    assert "d" in metadata_handler.config["metadata"]["openid_credential_issuer"]["jwks"][0]
+
+
+def test_metadata_jwks_dict_form_with_private_keys_is_sanitized(context):
+    """When jwks is already {"keys": [private...]}, published metadata must still strip private members."""
+    config = deepcopy(MOCK_PYEUDIW_FRONTEND_CONFIG)
+    private = deepcopy(MOCK_METADATA_JWKS_CONFIG)
+    config["metadata"]["openid_credential_issuer"]["jwks"] = {"keys": private}
+    config["metadata"]["oauth_authorization_server"]["jwks"] = {"keys": deepcopy(private)}
+    metadata_handler = MetadataHandler(
+        config, MOCK_INTERNAL_ATTRIBUTES, MOCK_BASE_URL, MOCK_NAME
+    )
+    payload = _get_entity_configuration_payload(metadata_handler, context, as_json=True)
+    for jwk_dict in _collect_all_jwk_dicts_from_entity_config(payload):
+        _assert_no_private_key_material(jwk_dict)
+    assert "d" in metadata_handler.config["metadata"]["openid_credential_issuer"]["jwks"][
+        "keys"
+    ][0]
 
 
 def test_mso_mdoc_signing_algs_are_cose_integers_only_in_entity_statement(context):

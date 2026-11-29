@@ -1,5 +1,8 @@
+from copy import deepcopy
+
 from satosa.context import Context
 
+from pyeudiw.jwk.public import sanitize_jwks_for_publication
 from pyeudiw.satosa.frontends.openid4vci.endpoints.vci_base_endpoint import (
     VCIBaseEndpoint,
 )
@@ -34,17 +37,17 @@ class CredentialIssuerMetadataHandler(VCIBaseEndpoint):
             )
 
     @property
-    def metadata(self) -> dict:
-        metadata = self.config.get("metadata", {})
-        return metadata
-
-    @property
     def openid_credential_issuer_metadata_as_dict(self) -> dict:
-        """Returns the entity configuration as a dictionary."""
+        """Returns the credential issuer metadata as a dictionary."""
 
-        ec_payload = self.metadata.get("openid_credential_issuer", {})
-        for k in ec_payload: #automatically add <base_url>/<name> if only path was specified in config
-            if "endpoint" in k and "http" not in ec_payload[k]:
+        ec_payload = deepcopy(
+            self.config.get("metadata", {}).get("openid_credential_issuer", {})
+        )
+        if "jwks" in ec_payload:
+            # metadata jwks hold private keys; only public members may be served
+            ec_payload["jwks"] = sanitize_jwks_for_publication(ec_payload["jwks"])
+        for k in ec_payload:  # add <base_url>/<name> if only path was specified
+            if "endpoint" in k and isinstance(ec_payload[k], str) and "http" not in ec_payload[k]:
                 ec_payload[k] = self._backend_url + ec_payload[k]
         return ec_payload
 

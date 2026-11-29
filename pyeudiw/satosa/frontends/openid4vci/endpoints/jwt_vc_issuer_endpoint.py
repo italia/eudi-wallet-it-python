@@ -1,5 +1,6 @@
 from satosa.context import Context
 
+from pyeudiw.jwk.public import sanitize_jwks_for_publication
 from pyeudiw.satosa.frontends.openid4vci.endpoints.vci_base_endpoint import (
     VCIBaseEndpoint,
 )
@@ -50,9 +51,9 @@ class JwtVcIssuerMetadataHandler(VCIBaseEndpoint):
 
         metadata = self.config.get("metadata", {})
         jwks = metadata.get("openid_credential_issuer", {}).get("jwks", [])
-        
+        # issuer jwks hold private keys; only public members may be served
         return {
-            "jwks": jwks
+            "jwks": sanitize_jwks_for_publication(jwks)
         }
 
     def endpoint(self, context: Context) -> JsonResponse:

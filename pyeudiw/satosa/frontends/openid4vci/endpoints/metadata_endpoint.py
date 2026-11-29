@@ -4,7 +4,7 @@ import json
 from satosa.context import Context
 from satosa.response import Response
 
-from pyeudiw.jwk import JWK
+from pyeudiw.jwk.public import public_jwks, sanitize_metadata_jwks
 from pyeudiw.jwt.jws_helper import JWSHelper
 from pyeudiw.satosa.frontends.openid4vci.endpoints.vci_base_endpoint import (
     VCIBaseEndpoint,
@@ -82,32 +82,27 @@ class MetadataHandler(VCIBaseEndpoint):
 
     @property
     def metadata(self) -> dict:
-        metadata = self.config.get("metadata", {})
+        # Work on a copy: never mutate live config (private jwks stay private there).
+        metadata = sanitize_metadata_jwks(self.config.get("metadata", {}))
         for mapping_config in self.credential_configuration.ensure_credential_issuer:
             if isinstance(mapping_config, dict):
                 for metadata_key, issuer_key in mapping_config.items():
                     self._ensure_credential_issuer(metadata, metadata_key, issuer_key)
         for cred_issuer in metadata.values():
-            if (
-                isinstance(cred_issuer, dict)
-                and "jwks" in cred_issuer
-                and not isinstance(cred_issuer["jwks"], dict)
-            ):
-                cred_issuer["jwks"] = {
-                    "keys": [JWK(k).as_public_dict() for k in cred_issuer["jwks"]]
-                }
-
-            for k in cred_issuer: #automatically add <base_url>/<name> if only path was specified in config
-                if "endpoint" in k and isinstance(cred_issuer[k], str) and "http" not in cred_issuer[k]:
+            if not isinstance(cred_issuer, dict):
+                continue
+            for k in cred_issuer:  # add <base_url>/<name> if only path was specified
+                if (
+                    "endpoint" in k
+                    and isinstance(cred_issuer[k], str)
+                    and "http" not in cred_issuer[k]
+                ):
                     cred_issuer[k] = self._backend_url + cred_issuer[k]
         return metadata
 
     @property
-    def pub_federation_jwks(self) -> dict:
-        return [
-            JWK(_k).as_public_dict()
-            for _k in self.federation_jwks
-        ]
+    def pub_federation_jwks(self) -> list:
+        return public_jwks(self.federation_jwks)
 
     @property
     def entity_configuration_as_dict(self) -> dict:
