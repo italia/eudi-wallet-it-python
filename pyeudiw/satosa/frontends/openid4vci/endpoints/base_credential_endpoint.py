@@ -24,27 +24,14 @@ from satosa.response import Response
 
 
 def extract_credential_proof_jwt(body: dict) -> str:
-    """Return the first credential proof JWT from proofs or legacy proof."""
+    """Return the first credential proof JWT from proofs.jwt."""
     proofs = body.get("proofs")
     if isinstance(proofs, dict):
         jwt_list = proofs.get("jwt")
         if isinstance(jwt_list, list) and jwt_list:
             return (jwt_list[0] or "").strip()
-    proof = body.get("proof")
-    if isinstance(proof, dict):
-        return (proof.get("jwt") or "").strip()
     return ""
 
-
-def normalize_credential_request_body(body: dict) -> dict:
-    """Map OpenID4VCI ``proofs.jwt`` into legacy ``proof`` for model validation."""
-    normalized = dict(body)
-    if normalized.get("proof"):
-        return normalized
-    proof_jwt = extract_credential_proof_jwt(normalized)
-    if proof_jwt:
-        normalized["proof"] = {"proof_type": "jwt", "jwt": proof_jwt}
-    return normalized
 
 from pyeudiw.jwt.jws_helper import JWSHelper
 from pyeudiw.oauth2.dpop.verifier import DPoPVerifier
@@ -176,7 +163,7 @@ class BaseCredentialEndpoint(ABC, VCIBaseEndpoint):
                 CONFIG_CTX: self.config
             })
 
-            data = normalize_credential_request_body(self._get_body(context) or {})
+            data = self._get_body(context) or {}
             credential_identifier = data.get("credential_identifier") or ""
             # TODO: check/validate scope
             if data.get("credential_configuration_id"):

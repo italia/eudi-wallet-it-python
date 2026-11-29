@@ -53,7 +53,7 @@ from pyeudiw.tests.satosa.frontends.openid4vci.mock_openid4vci import (
 )
 from pyeudiw.tools.content_type import APPLICATION_JSON, HTTP_CONTENT_TYPE_HEADER
 
-VALID_PROOF = {"proof_type": "jwt", "jwt": "my_jwt"}
+VALID_PROOFS = {"jwt": ["my_jwt"]}
 
 
 @pytest.fixture
@@ -73,13 +73,16 @@ def valid_request_proof_jwt():
 def request_without_open_id_credential():
     return {
         "credential_configuration_id": "example_configuration_id_456",
-        "proof": VALID_PROOF,
+        "proofs": VALID_PROOFS,
     }
 
 
 @pytest.fixture
 def request_with_open_id_credential():
-    return {"credential_identifier": "example_credential_id_123", "proof": VALID_PROOF}
+    return {
+        "credential_identifier": "example_credential_id_123",
+        "proofs": VALID_PROOFS,
+    }
 
 
 _CREDENTIAL_BASE_PATH = f"{BASE_PACKAGE}.endpoints.base_credential_endpoint"
@@ -244,7 +247,7 @@ def test_invalid_request_credential_id_without_openid_credential_in_auth_details
     credential_handler.db_engine.search_session_by_field.return_value = (
         get_mocked_openid4vpi_entity()
     )
-    req = {"proof": VALID_PROOF}
+    req = {"proofs": VALID_PROOFS}
     if credential_configuration_id:
         req["credential_configuration_id"] = credential_configuration_id
     if credential_identifier:
@@ -287,7 +290,7 @@ def test_invalid_request_credential_id_with_openid_credential_in_auth_details(
         }
     ]
     credential_handler.db_engine.search_session_by_field.return_value = entity
-    req = {"proof": VALID_PROOF}
+    req = {"proofs": VALID_PROOFS}
     if credential_configuration_id:
         req["credential_configuration_id"] = credential_configuration_id
     if credential_identifier:
@@ -303,35 +306,18 @@ def test_invalid_request_credential_id_with_openid_credential_in_auth_details(
 @pytest.mark.parametrize(
     "value,error_desc",
     [
-        ("", "missing `proof.proof_type` parameter"),
-        (None, "invalid `proof` parameter"),
-        (" ", "missing `proof.proof_type` parameter"),
+        ("", "invalid `proofs` parameter"),
+        (None, "invalid `proofs` parameter"),
+        ([], "missing `proofs.jwt` parameter"),
+        ([""], "missing `proofs.jwt` parameter"),
+        ([" "], "missing `proofs.jwt` parameter"),
     ],
 )
-def test_request_invalid_prof_type(
-    credential_handler, context, value, error_desc, request_without_open_id_credential
-):
-    req = deepcopy(request_without_open_id_credential)
-    req["proof"]["proof_type"] = value
-    context.request = req
-    assert_invalid_request_application_json(
-        credential_handler.endpoint(context), error_desc
-    )
-
-
-@pytest.mark.parametrize(
-    "value,error_desc",
-    [
-        ("", "missing `proof.jwt` parameter"),
-        (None, "invalid `proof` parameter"),
-        (" ", "missing `proof.jwt` parameter"),
-    ],
-)
-def test_request_invalid_prof_jwt(
+def test_request_invalid_proofs_jwt(
     credential_handler, context, request_without_open_id_credential, value, error_desc
 ):
     req = deepcopy(request_without_open_id_credential)
-    req["proof"]["jwt"] = value
+    req["proofs"]["jwt"] = value
     context.request = req
     assert_invalid_request_application_json(
         credential_handler.endpoint(context), error_desc
@@ -358,7 +344,37 @@ def test_proof_jwt_required_and_missing_raises_missing_proof_jwt_exception(
             get_mocked_openid4vpi_entity()
         )
     req = deepcopy(request_without_open_id_credential)
-    del req["proof"]
+    del req["proofs"]
+    dpop_context.request = req
+    result = handler.endpoint(dpop_context)
+    assert result.status == "400"
+    response = json.loads(result.message)
+    assert "missing proof jwt" in response.get("error_description", "").lower()
+
+
+def test_legacy_proof_alone_is_rejected(
+    credential_handler, dpop_context, request_without_open_id_credential
+):
+    config = deepcopy(MOCK_PYEUDIW_FRONTEND_CONFIG)
+    config["security"] = config.get("security", {}) | {
+        "dpop_required": True,
+        "proof_jwt_required": True,
+    }
+    with (
+        patch(f"{_CREDENTIAL_BASE_PATH}.UserCredentialEngine"),
+        patch(f"{_CREDENTIAL_BASE_PATH}.CombinedTrustEvaluator"),
+    ):
+        handler = CredentialHandler(
+            config, MOCK_INTERNAL_ATTRIBUTES, MOCK_BASE_URL, MOCK_NAME
+        )
+        handler.db_engine = MagicMock()
+        handler.db_engine.search_session_by_field.return_value = (
+            get_mocked_openid4vpi_entity()
+        )
+    req = {
+        "credential_configuration_id": "example_configuration_id_456",
+        "proof": {"proof_type": "jwt", "jwt": "my_jwt"},
+    }
     dpop_context.request = req
     result = handler.endpoint(dpop_context)
     assert result.status == "400"
@@ -390,7 +406,7 @@ def test_proof_jwt_not_required_and_missing_logs_debug(
             get_mocked_openid4vpi_entity()
         )
     req = deepcopy(request_without_open_id_credential)
-    del req["proof"]
+    del req["proofs"]
     dpop_context.request = req
     with caplog.at_level("DEBUG"):
         handler.endpoint(dpop_context)
@@ -411,7 +427,7 @@ def test_proof_jwt_not_required_and_missing_logs_debug(
                 + 30,
                 "nonce": "random-nonce-abc123",
             },
-            "missing `proof.jwt.alg` parameter",
+            "missing `proofs.jwt.alg` parameter",
         ),
         (
             {
@@ -437,7 +453,7 @@ def test_proof_jwt_not_required_and_missing_logs_debug(
                 + 30,
                 "nonce": "random-nonce-abc123",
             },
-            "missing `proof.jwt.alg` parameter",
+            "missing `proofs.jwt.alg` parameter",
         ),
         (
             {
@@ -449,7 +465,7 @@ def test_proof_jwt_not_required_and_missing_logs_debug(
                 + 30,
                 "nonce": "random-nonce-abc123",
             },
-            "missing `proof.jwt.alg` parameter",
+            "missing `proofs.jwt.alg` parameter",
         ),
         (
             {
@@ -462,7 +478,7 @@ def test_proof_jwt_not_required_and_missing_logs_debug(
                 + 30,
                 "nonce": "random-nonce-abc123",
             },
-            "missing `proof.jwt.iss` parameter",
+            "missing `proofs.jwt.iss` parameter",
         ),
         (
             {
@@ -488,7 +504,7 @@ def test_proof_jwt_not_required_and_missing_logs_debug(
                 + 30,
                 "nonce": "random-nonce-abc123",
             },
-            "missing `proof.jwt.iss` parameter",
+            "missing `proofs.jwt.iss` parameter",
         ),
         (
             {
@@ -500,7 +516,7 @@ def test_proof_jwt_not_required_and_missing_logs_debug(
                 + 30,
                 "nonce": "random-nonce-abc123",
             },
-            "missing `proof.jwt.iss` parameter",
+            "missing `proofs.jwt.iss` parameter",
         ),
         (
             {
@@ -513,7 +529,7 @@ def test_proof_jwt_not_required_and_missing_logs_debug(
                 + 30,
                 "nonce": "random-nonce-abc123",
             },
-            "invalid `proof.jwt.iss` parameter",
+            "invalid `proofs.jwt.iss` parameter",
         ),
         (
             {
@@ -526,7 +542,7 @@ def test_proof_jwt_not_required_and_missing_logs_debug(
                 + 30,
                 "nonce": "random-nonce-abc123",
             },
-            "missing `proof.jwt.aud` parameter",
+            "missing `proofs.jwt.aud` parameter",
         ),
         (
             {
@@ -552,7 +568,7 @@ def test_proof_jwt_not_required_and_missing_logs_debug(
                 + 30,
                 "nonce": "random-nonce-abc123",
             },
-            "missing `proof.jwt.aud` parameter",
+            "missing `proofs.jwt.aud` parameter",
         ),
         (
             {
@@ -564,7 +580,7 @@ def test_proof_jwt_not_required_and_missing_logs_debug(
                 + 30,
                 "nonce": "random-nonce-abc123",
             },
-            "missing `proof.jwt.aud` parameter",
+            "missing `proofs.jwt.aud` parameter",
         ),
         (
             {
@@ -577,7 +593,7 @@ def test_proof_jwt_not_required_and_missing_logs_debug(
                 + 30,
                 "nonce": "random-nonce-abc123",
             },
-            "invalid `proof.jwt.aud` parameter",
+            "invalid `proofs.jwt.aud` parameter",
         ),
         (
             {
@@ -590,7 +606,7 @@ def test_proof_jwt_not_required_and_missing_logs_debug(
                 - 30000,
                 "nonce": "random-nonce-abc123",
             },
-            "invalid `proof.jwt.iat` parameter",
+            "invalid `proofs.jwt.iat` parameter",
         ),
         (
             {
@@ -614,7 +630,7 @@ def test_proof_jwt_not_required_and_missing_logs_debug(
                 "iat": 0,
                 "nonce": "random-nonce-abc123",
             },
-            "invalid `proof.jwt.iat` parameter",
+            "invalid `proofs.jwt.iat` parameter",
         ),
         (
             {
@@ -625,7 +641,7 @@ def test_proof_jwt_not_required_and_missing_logs_debug(
                 "aud": "example.com/openid4vcimock",
                 "nonce": "random-nonce-abc123",
             },
-            "invalid `proof.jwt.iat` parameter",
+            "invalid `proofs.jwt.iat` parameter",
         ),
         (
             {
@@ -638,7 +654,7 @@ def test_proof_jwt_not_required_and_missing_logs_debug(
                 + 30,
                 "nonce": "",
             },
-            "missing `proof.jwt.nonce` parameter",
+            "missing `proofs.jwt.nonce` parameter",
         ),
         (
             {
@@ -664,7 +680,7 @@ def test_proof_jwt_not_required_and_missing_logs_debug(
                 + 30,
                 "nonce": " ",
             },
-            "missing `proof.jwt.nonce` parameter",
+            "missing `proofs.jwt.nonce` parameter",
         ),
         (
             {
@@ -676,7 +692,7 @@ def test_proof_jwt_not_required_and_missing_logs_debug(
                 "iat": int(datetime.datetime.now(datetime.timezone.utc).timestamp())
                 + 30,
             },
-            "missing `proof.jwt.nonce` parameter",
+            "missing `proofs.jwt.nonce` parameter",
         ),
         (
             {
@@ -689,7 +705,7 @@ def test_proof_jwt_not_required_and_missing_logs_debug(
                 + 30,
                 "nonce": "random-random-nonce-abc123",
             },
-            "invalid `proof.jwt.nonce` parameter",
+            "invalid `proofs.jwt.nonce` parameter",
         ),
         (
             {
@@ -702,7 +718,7 @@ def test_proof_jwt_not_required_and_missing_logs_debug(
                 + 30,
                 "nonce": "random-nonce-abc123",
             },
-            "missing proof.jwt.jwk kty",
+            "missing proofs.jwt.jwk kty",
         ),
     ],
 )
@@ -793,7 +809,7 @@ def test_request_without_open_id_credential_for_sd_jwt(credential_handler, dpop_
 
     dpop_context.request = {
         "credential_configuration_id": "dc_sd_jwt_mDL",
-        "proof": {"proof_type": "jwt", "jwt": proof_jwt},
+        "proofs": {"jwt": [proof_jwt]},
     }
 
     entity = deepcopy(get_mocked_openid4vpi_entity())
@@ -824,7 +840,7 @@ def test_request_without_open_id_credential_for_sd_jwt(credential_handler, dpop_
 # def test_request_with_open_id_credential_for_sd_jwt(credential_handler, context, valid_request_proof_jwt):
 #     context.request = {
 #         "credential_identifier": "dc_sd_jwt_mDL",
-#         "proof": VALID_PROOF
+#         "proofs": VALID_PROOFS
 #     }
 #     entity = deepcopy(get_mocked_openid4vpi_entity())
 #     entity.authorization_details = [
@@ -840,7 +856,7 @@ def test_request_without_open_id_credential_for_sd_jwt(credential_handler, dpop_
 # def test_request_with_open_id_credential_for_mso_mdoc(credential_handler, context, valid_request_proof_jwt):
 #     context.request = {
 #         "credential_identifier": "mso_mdoc_mDL",
-#         "proof": VALID_PROOF
+#         "proofs": VALID_PROOFS
 #     }
 #     entity = deepcopy(get_mocked_openid4vpi_entity())
 #     entity.authorization_details = [
