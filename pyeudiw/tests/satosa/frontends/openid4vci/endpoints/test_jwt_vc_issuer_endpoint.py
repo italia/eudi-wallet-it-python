@@ -41,7 +41,8 @@ def test_jwt_vc_issuer_metadata_has_no_private_members():
     resp = _handler(jwks).endpoint(Context())
     body = json.loads(resp.message)
 
-    served = body["jwks"]
+    assert body["issuer"] == f"{MOCK_BASE_URL}/{MOCK_NAME}"
+    served = body["jwks"]["keys"]
     assert [k["kid"] for k in served] == ["ec-sig", "rsa-enc"]
     for key in served:
         assert not PRIVATE_JWK_MEMBERS & set(key), key

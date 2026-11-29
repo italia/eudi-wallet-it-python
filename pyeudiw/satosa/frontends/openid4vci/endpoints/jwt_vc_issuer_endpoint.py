@@ -38,22 +38,24 @@ class JwtVcIssuerMetadataHandler(VCIBaseEndpoint):
     def jwt_vc_issuer_metadata_as_dict(self) -> dict:
         """
         Returns the JWT-VC issuer metadata containing the JWK set.
-        
-        The JWT-VC issuer endpoint returns the issuer's JWKS to allow
-        external parties to verify credentials issued by this system.
-        
-        Returns:
-            dict: Metadata containing JWKS in the format:
-                {
-                    "jwks": [list of JWK objects]
-                }
+
+        This endpoint is the target of openid_credential_issuer.jwks_uri and
+        also serves SD-JWT VC JWT Issuer Metadata. Issuer jwks hold private
+        keys; only public members may be served.
         """
 
         metadata = self.config.get("metadata", {})
         jwks = metadata.get("openid_credential_issuer", {}).get("jwks", [])
-        # issuer jwks hold private keys; only public members may be served
+        sanitized = sanitize_jwks_for_publication(jwks)
+        if isinstance(sanitized, list):
+            jwks_obj = {"keys": sanitized}
+        elif isinstance(sanitized, dict) and "keys" in sanitized:
+            jwks_obj = sanitized
+        else:
+            jwks_obj = {"keys": []}
         return {
-            "jwks": sanitize_jwks_for_publication(jwks)
+            "issuer": self.entity_id,
+            "jwks": jwks_obj,
         }
 
     def endpoint(self, context: Context) -> JsonResponse:

@@ -71,3 +71,19 @@ def test_credential_issuer_metadata_sanitizes_dict_form_jwks():
     assert "d" in handler.config["metadata"]["openid_credential_issuer"]["jwks"]["keys"][
         0
     ]
+
+
+def test_credential_issuer_metadata_absolutizes_jwks_uri():
+    config = deepcopy(MOCK_PYEUDIW_FRONTEND_CONFIG)
+    config["metadata"]["openid_credential_issuer"]["jwks_uri"] = (
+        "/.well-known/jwt-vc-issuer"
+    )
+    handler = CredentialIssuerMetadataHandler(
+        config, MOCK_INTERNAL_ATTRIBUTES, MOCK_BASE_URL, MOCK_NAME
+    )
+    body = json.loads(handler.endpoint(Context()).message)
+    assert body["jwks_uri"] == f"{MOCK_BASE_URL}/{MOCK_NAME}/.well-known/jwt-vc-issuer"
+    assert (
+        handler.config["metadata"]["openid_credential_issuer"]["jwks_uri"]
+        == "/.well-known/jwt-vc-issuer"
+    )

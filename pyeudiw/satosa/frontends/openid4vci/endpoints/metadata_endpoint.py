@@ -91,13 +91,18 @@ class MetadataHandler(VCIBaseEndpoint):
         for cred_issuer in metadata.values():
             if not isinstance(cred_issuer, dict):
                 continue
-            for k in cred_issuer:  # add <base_url>/<name> if only path was specified
-                if (
-                    "endpoint" in k
-                    and isinstance(cred_issuer[k], str)
-                    and "http" not in cred_issuer[k]
-                ):
-                    cred_issuer[k] = self._backend_url + cred_issuer[k]
+            for k in cred_issuer:
+                if not isinstance(cred_issuer[k], str):
+                    continue
+                # path-only endpoint URLs and jwks_uri must be absolute when published
+                if "endpoint" in k or k == "jwks_uri":
+                    value = cred_issuer[k]
+                    if "http" in value:
+                        continue
+                    if value.startswith("/"):
+                        cred_issuer[k] = f"{self._backend_url}{value}"
+                    else:
+                        cred_issuer[k] = f"{self._backend_url}/{value}"
         return metadata
 
     @property
