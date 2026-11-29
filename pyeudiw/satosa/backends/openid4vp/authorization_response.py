@@ -22,6 +22,7 @@ from pyeudiw.satosa.backends.openid4vp.schemas.response import (
     AuthorizeResponsePayload,
     ResponseMode,
 )
+from pyeudiw.tools.content_type import HTTP_CONTENT_TYPE_HEADER
 
 _S = TypeVar("_S", str, list[str])
 
@@ -73,11 +74,8 @@ def _check_http_post_headers(context: Context) -> None:
         raise AuthRespParsingException(err_msg, err_msg)
 
     # missing header is ok; but if it's there, it must be correct.
-    # SATOSA builds http_headers from the HTTP_* environ keys only: the WSGI
-    # CONTENT_TYPE variable is exposed as HTTP_CONTENT_TYPE by some servers
-    # (e.g. nginx uwsgi_pass) but not by others (uWSGI --http-socket behind a
-    # plain HTTP proxy, gunicorn), so its absence must not raise KeyError.
-    content_type = (context.http_headers or {}).get("HTTP_CONTENT_TYPE")
+    # HTTP_CONTENT_TYPE may be absent when WSGI only sets CONTENT_TYPE (#560).
+    content_type = (context.http_headers or {}).get(HTTP_CONTENT_TYPE_HEADER)
     if content_type is not None:
         if "application/x-www-form-urlencoded" not in content_type:
             err_msg = f"HTTP content type [{content_type}] not supported"

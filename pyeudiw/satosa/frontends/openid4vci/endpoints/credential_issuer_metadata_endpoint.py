@@ -1,5 +1,8 @@
+from copy import deepcopy
+
 from satosa.context import Context
 
+from pyeudiw.jwk.public import sanitize_jwks_for_publication
 from pyeudiw.satosa.frontends.openid4vci.endpoints.vci_base_endpoint import (
     VCIBaseEndpoint,
 )
@@ -33,19 +36,30 @@ class CredentialIssuerMetadataHandler(VCIBaseEndpoint):
                 "Missing 'openid_credential_issuer' in metadata configuration."
             )
 
-    @property
-    def metadata(self) -> dict:
-        metadata = self.config.get("metadata", {})
-        return metadata
+    def _absolutize_metadata_url(self, value: str) -> str:
+        """Prefix a relative path with the module base URL when no scheme is set."""
+        if not isinstance(value, str) or not value or "http" in value:
+            return value
+        if value.startswith("/"):
+            return f"{self._backend_url}{value}"
+        return f"{self._backend_url}/{value}"
 
     @property
     def openid_credential_issuer_metadata_as_dict(self) -> dict:
-        """Returns the entity configuration as a dictionary."""
+        """Returns the credential issuer metadata as a dictionary."""
 
-        ec_payload = self.metadata.get("openid_credential_issuer", {})
-        for k in ec_payload: #automatically add <base_url>/<name> if only path was specified in config
-            if "endpoint" in k and "http" not in ec_payload[k]:
-                ec_payload[k] = self._backend_url + ec_payload[k]
+        ec_payload = deepcopy(
+            self.config.get("metadata", {}).get("openid_credential_issuer", {})
+        )
+        if "jwks" in ec_payload:
+            # metadata jwks hold private keys; only public members may be served
+            ec_payload["jwks"] = sanitize_jwks_for_publication(ec_payload["jwks"])
+        for k in ec_payload:
+            if not isinstance(ec_payload[k], str):
+                continue
+            # path-only endpoint URLs and jwks_uri must be absolute when published
+            if "endpoint" in k or k == "jwks_uri":
+                ec_payload[k] = self._absolutize_metadata_url(ec_payload[k])
         return ec_payload
 
     def endpoint(self, context: Context) -> JsonResponse:

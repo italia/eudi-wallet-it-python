@@ -13,7 +13,6 @@ from pyeudiw.satosa.exceptions import InvalidRequestException
 from pyeudiw.satosa.frontends.openid4vci.endpoints.base_credential_endpoint import (
     BaseCredentialEndpoint,
     extract_credential_proof_jwt,
-    normalize_credential_request_body,
 )
 from pyeudiw.satosa.frontends.openid4vci.models.credential_endpoint_request import (
     CredentialEndpointRequest,
@@ -142,7 +141,6 @@ class CredentialHandler(BaseCredentialEndpoint):
                 body_dict = json.loads(body) if isinstance(body, str) else {}
             except (json.JSONDecodeError, TypeError):
                 body_dict = {}
-        body_dict = normalize_credential_request_body(body_dict)
         proof_jwt = extract_credential_proof_jwt(body_dict) or None
 
         if self.proof_jwt_required and not proof_jwt:
@@ -158,13 +156,14 @@ class CredentialHandler(BaseCredentialEndpoint):
             },
         )
 
-        if not c_req.proof or not c_req.proof.jwt:
+        if not c_req.proofs or not c_req.proofs.jwt:
             return c_req
 
-        proof_header = decode_jwt_header(c_req.proof.jwt)
+        proof_jwt = c_req.proofs.jwt[0]
+        proof_header = decode_jwt_header(proof_jwt)
         proof_jws_helper = JWSHelper(proof_header.get("jwk"))
-        proof_payload = proof_jws_helper.verify(c_req.proof.jwt)
-        _verify_key_attestation(c_req.proof.jwt, proof_payload, self._trust_evaluator)
+        proof_payload = proof_jws_helper.verify(proof_jwt)
+        _verify_key_attestation(proof_jwt, proof_payload, self._trust_evaluator)
         ProofJWT.model_validate(
             (proof_payload | proof_header), #todo split header and payload for Proof model
             context={

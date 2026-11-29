@@ -1,5 +1,8 @@
+from copy import deepcopy
+
 from satosa.context import Context
 
+from pyeudiw.jwk.public import sanitize_jwks_for_publication
 from pyeudiw.satosa.frontends.openid4vci.endpoints.vci_base_endpoint import (
     VCIBaseEndpoint,
 )
@@ -37,9 +40,12 @@ class OauthAuthorizationServerMetadataHandler(VCIBaseEndpoint):
     def oauth_authorization_server_metadata_as_dict(self) -> dict:
         """Returns the OAuth authorization server metadata as a dictionary."""
 
-        ec_payload = self.config.get("metadata", {}).get(
-            "oauth_authorization_server", {}
+        ec_payload = deepcopy(
+            self.config.get("metadata", {}).get("oauth_authorization_server", {})
         )
+        if "jwks" in ec_payload:
+            # metadata jwks hold private keys; only public members may be served
+            ec_payload["jwks"] = sanitize_jwks_for_publication(ec_payload["jwks"])
         return ec_payload
 
     def endpoint(self, context: Context) -> JsonResponse:

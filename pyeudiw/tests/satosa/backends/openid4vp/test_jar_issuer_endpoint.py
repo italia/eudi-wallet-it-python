@@ -4,8 +4,8 @@ from cryptojwt.jwk.ec import new_ec_key
 from cryptojwt.jwk.rsa import new_rsa_key
 from satosa.context import Context
 
+from pyeudiw.jwk.public import PRIVATE_JWK_MEMBERS
 from pyeudiw.satosa.backends.openid4vp.endpoints.jar_issuer_endpoint import (
-    PRIVATE_JWK_MEMBERS,
     JarIssuerMetadataHandler,
 )
 
