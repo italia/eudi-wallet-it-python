@@ -43,7 +43,7 @@ class VcSdJwtHeaderSchema(BaseModel):
     alg: str
     kid: Optional[str] = None
     trust_chain: Optional[list[str]] = None
-    x5c: Optional[str] = None
+    x5c: Optional[list[str]] = None
     vctm: Optional[list[str]] = None
 
     @field_validator("typ")
