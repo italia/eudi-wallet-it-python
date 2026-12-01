@@ -26,6 +26,18 @@ def test_wrong_configuration_must_fail():
         )
         assert False, "Should have raised InvalidTrustHandlerConfiguration"
     except InvalidTrustHandlerConfiguration as e:
+        assert "No certificate authorities configured" in str(e)
+
+    try:
+        ca_only = gen_chain()[-1]
+        X509Handler(
+            client_id="https://test.com",
+            leaf_certificate_chains_by_ca={},
+            private_keys=[],
+            certificate_authorities={"ca.example.com": ca_only},
+        )
+        assert False, "Should have raised InvalidTrustHandlerConfiguration"
+    except InvalidTrustHandlerConfiguration as e:
         assert str(e) == "No x509 certificate chains provided in the configuration"
 
     try:
@@ -41,7 +53,7 @@ def test_wrong_configuration_must_fail():
         )
         assert False, "Should have raised InvalidTrustHandlerConfiguration"
     except InvalidTrustHandlerConfiguration as e:
-        assert "No certificate authority configured" in str(e)
+        assert "No certificate authorities configured" in str(e)
 
 
 def test_extract_trust_material_from_x509_handler():
@@ -371,3 +383,53 @@ def test_chain_crl_fail():
         assert (
             False
         ), "Should have raised InvalidTrustHandlerConfiguration due to revoked certificate"
+
+
+def test_certificate_authorities_dir_and_inline_together(tmp_path):
+    from ssl import DER_cert_to_PEM_cert
+
+    from pyeudiw.x509.verify import get_x509_info, to_PEM_cert
+
+    chain = gen_chain(
+        leaf_cn="example.com",
+        leaf_dns="example.com",
+        leaf_uri="https://example.com",
+        leaf_private_key=DEFAULT_X509_LEAF_PRIVATE_KEY,
+    )
+    ca_pem = to_PEM_cert(chain[-1])
+    ca_key = get_x509_info(ca_pem)
+
+    ca_file = tmp_path / f"{ca_key}.pem"
+    ca_file.write_text(ca_pem if isinstance(ca_pem, str) else DER_cert_to_PEM_cert(chain[-1]))
+
+    # Directory only
+    handler_dir = X509Handler(
+        client_id="example.com",
+        leaf_certificate_chains_by_ca={ca_key: chain},
+        private_keys=[DEFAULT_X509_LEAF_JWK],
+        certificate_authorities_dir=str(tmp_path),
+    )
+    assert ca_key in handler_dir.certificate_authorities
+
+    # Directory + inline override (same key): inline wins
+    other_chain = gen_chain(
+        ca_cn="other-ca.example.com",
+        ca_dns="other-ca.example.com",
+        leaf_cn="example.com",
+        leaf_dns="example.com",
+        leaf_uri="https://example.com",
+        leaf_private_key=DEFAULT_X509_LEAF_PRIVATE_KEY,
+    )
+    # Use directory CA together with an extra unused inline CA (both apply)
+    extra_pem = to_PEM_cert(other_chain[-1])
+    extra_key = get_x509_info(extra_pem)
+    handler_both = X509Handler(
+        client_id="example.com",
+        leaf_certificate_chains_by_ca={ca_key: chain},
+        private_keys=[DEFAULT_X509_LEAF_JWK],
+        certificate_authorities_dir=str(tmp_path),
+        certificate_authorities={extra_key: extra_pem},
+    )
+    assert ca_key in handler_both.certificate_authorities
+    assert extra_key in handler_both.certificate_authorities
+    assert len(handler_both.certificate_authorities) >= 2

@@ -1,5 +1,6 @@
 import logging
-from typing import Union
+from pathlib import Path
+from typing import Optional, Union
 
 from cryptojwt.jwk.jwk import key_from_jwk_dict
 
@@ -24,6 +25,75 @@ from pyeudiw.x509.verify import (
 logger = logging.getLogger(__name__)
 
 
+def _strip_pem(cert: Union[bytes, str]) -> Union[bytes, str]:
+    if isinstance(cert, str):
+        return cert.strip()
+    return cert
+
+
+def load_certificate_authorities_from_dir(
+    directory: Union[str, Path],
+) -> dict[str, str]:
+    """
+    Load every ``.pem`` / ``.crt`` file in ``directory`` as a trusted CA.
+
+    Keys are derived from ``get_x509_info`` (SAN DNS / CN). Multi-cert PEM
+    bundles contribute one entry per certificate.
+    """
+    path = Path(directory)
+    if not path.is_dir():
+        raise InvalidTrustHandlerConfiguration(
+            f"certificate_authorities_dir {directory!r} is not a directory"
+        )
+
+    authorities: dict[str, str] = {}
+    for cert_file in sorted(path.iterdir()):
+        if not cert_file.is_file():
+            continue
+        if cert_file.suffix.lower() not in {".pem", ".crt", ".cer"}:
+            continue
+        data = cert_file.read_text(encoding="utf-8")
+        # Split PEM bundles into individual certificates
+        chunks = [
+            f"-----BEGIN CERTIFICATE-----{part}"
+            for part in data.split("-----BEGIN CERTIFICATE-----")
+            if "-----END CERTIFICATE-----" in part
+        ]
+        if not chunks and data.strip():
+            chunks = [data]
+        for chunk in chunks:
+            pem = chunk.strip()
+            if "-----END CERTIFICATE-----" not in pem:
+                continue
+            # Ensure PEM footer present once
+            if not pem.startswith("-----BEGIN CERTIFICATE-----"):
+                pem = "-----BEGIN CERTIFICATE-----\n" + pem
+            try:
+                key = get_x509_info(pem)
+            except Exception as exc:
+                logger.warning(
+                    "Skipping unreadable certificate in %s: %s", cert_file, exc
+                )
+                continue
+            authorities[key] = pem
+            logger.debug("Loaded trusted CA %s from %s", key, cert_file)
+    return authorities
+
+
+def merge_certificate_authorities(
+    from_dir: dict[str, Union[bytes, str]],
+    inline: dict[str, Union[bytes, str]],
+) -> dict[str, Union[bytes, str]]:
+    """
+    Merge directory-loaded and inline CAs. Both sources apply together;
+    inline entries override the same key.
+    """
+    merged: dict[str, Union[bytes, str]] = dict(from_dir or {})
+    for key, value in (inline or {}).items():
+        merged[key] = value
+    return merged
+
+
 class X509Handler(TrustHandlerInterface):
     """
     X509Handler is a trust handler implementation that extracts trust material from x509 certificates.
@@ -37,13 +107,25 @@ class X509Handler(TrustHandlerInterface):
         client_id: str,
         leaf_certificate_chains_by_ca: dict[str, Union[list[bytes], list[str]]],
         private_keys: list[dict[str, str]],
-        certificate_authorities: dict[str, Union[bytes, str]] = {},
+        certificate_authorities: Optional[dict[str, Union[bytes, str]]] = None,
+        certificate_authorities_dir: Optional[str] = None,
         include_issued_jwt_header_param: bool = False,
         **kwargs,
     ) -> None:
         self.client_id = client_id
-        self.certificate_authorities = certificate_authorities
         self.include_issued_jwt_header_param = include_issued_jwt_header_param
+
+        dir_cas: dict[str, Union[bytes, str]] = {}
+        if certificate_authorities_dir:
+            dir_cas = load_certificate_authorities_from_dir(certificate_authorities_dir)
+        inline_cas = certificate_authorities or {}
+        self.certificate_authorities = merge_certificate_authorities(dir_cas, inline_cas)
+
+        if not self.certificate_authorities:
+            raise InvalidTrustHandlerConfiguration(
+                "No certificate authorities configured. Provide certificate_authorities "
+                "and/or certificate_authorities_dir (they may be used together)."
+            )
 
         if not leaf_certificate_chains_by_ca:
             raise InvalidTrustHandlerConfiguration(
@@ -52,18 +134,13 @@ class X509Handler(TrustHandlerInterface):
 
         self.leaf_certificate_chains_by_ca = {}
 
-        def _strip_pem(cert: Union[bytes, str]) -> Union[bytes, str]:
-            if isinstance(cert, str):
-                return cert.strip()
-            return cert
-
         private_keys_thumbprints = [
             key_from_jwk_dict(priv_key, private=False).thumbprint("SHA-256")
             for priv_key in private_keys
         ]
         certificate_authorities_thumbprint = [
             parse_certificate(_strip_pem(ca_cert)).thumbprint
-            for ca_cert in certificate_authorities.values()
+            for ca_cert in self.certificate_authorities.values()
         ]
 
         has_a_valid_chain = False
@@ -77,7 +154,7 @@ class X509Handler(TrustHandlerInterface):
                 )
             pem_chain = [_strip_pem(cert_pem) for cert_pem in pem_chain]
             last_thumbprint = parse_certificate(pem_chain[-1]).thumbprint
-            ca_cert = certificate_authorities.get(ca_key)
+            ca_cert = self.certificate_authorities.get(ca_key)
             if ca_cert is not None:
                 ca_cert = _strip_pem(ca_cert)
                 has_trusted_root = (
