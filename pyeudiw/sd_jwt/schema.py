@@ -1,5 +1,4 @@
 import logging
-import re
 import sys
 from typing import Dict, Literal, Optional, TypeVar
 
@@ -19,20 +18,52 @@ _OptionalDict_T = TypeVar("T", None, dict)
 _IDENTIFYING_VC_TYP = "dc+sd-jwt"
 _IDENTIFYING_KB_TYP = "kb+jwt"
 
-# this pattern matches sd-jwt and sd-jwt w/ kb
-SD_JWT_REGEXP = r"^([-A-Za-z0-9_]+\.[-A-Za-z0-9_]+\.[-A-Za-z0-9_]+)(~[-A-Za-z0-9_]+)*(~)([-A-Za-z0-9_]+\.[-A-Za-z0-9_]+\.[-A-Za-z0-9_]+)*$"
-# this pattern matches sd-jwt w/ kb
-SD_JWT_KB_REGEXP = r"^([-A-Za-z0-9_]+\.[-A-Za-z0-9_]+\.[-A-Za-z0-9_]+)(~[-A-Za-z0-9_]+)*(~)([-A-Za-z0-9_]+\.[-A-Za-z0-9_]+\.[-A-Za-z0-9_]+)$"
+_B64URL_CHARS = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
+)
+
+
+def _is_b64url_token(value: str) -> bool:
+    return bool(value) and all(c in _B64URL_CHARS for c in value)
+
+
+def _is_jwt_compact(value: str) -> bool:
+    parts = value.split(".")
+    return len(parts) == 3 and all(_is_b64url_token(part) for part in parts)
+
+
+def _sd_jwt_parts(token: str) -> tuple[str, list[str], str] | None:
+    """Split an SD-JWT into issuer JWT, disclosures, and optional KB-JWT.
+
+    Format: ``<Issuer-signed JWT>~(<Disclosure>~)*[<KB-JWT>]``.
+    """
+    parts = token.split("~")
+    if len(parts) < 2:
+        return None
+    return parts[0], parts[1:-1], parts[-1]
 
 
 def is_sd_jwt_format(sd_jwt: str) -> bool:
-    res = re.match(SD_JWT_REGEXP, sd_jwt)
-    return bool(res)
+    parsed = _sd_jwt_parts(sd_jwt)
+    if parsed is None:
+        return False
+    issuer_jwt, disclosures, last = parsed
+    if not _is_jwt_compact(issuer_jwt):
+        return False
+    if not all(_is_b64url_token(disclosure) for disclosure in disclosures):
+        return False
+    # trailing "~" (no key binding) or a compact KB-JWT
+    return last == "" or _is_jwt_compact(last)
 
 
 def is_sd_jwt_kb_format(sd_jwt_kb: str) -> bool:
-    res = re.match(SD_JWT_KB_REGEXP, sd_jwt_kb)
-    return bool(res)
+    parsed = _sd_jwt_parts(sd_jwt_kb)
+    if parsed is None:
+        return False
+    issuer_jwt, disclosures, last = parsed
+    if not _is_jwt_compact(issuer_jwt) or not _is_jwt_compact(last):
+        return False
+    return all(_is_b64url_token(disclosure) for disclosure in disclosures)
 
 
 logger = logging.getLogger(__name__)
@@ -43,7 +74,7 @@ class VcSdJwtHeaderSchema(BaseModel):
     alg: str
     kid: Optional[str] = None
     trust_chain: Optional[list[str]] = None
-    x5c: Optional[str] = None
+    x5c: Optional[list[str]] = None
     vctm: Optional[list[str]] = None
 
     @field_validator("typ")

@@ -1,6 +1,40 @@
 from dataclasses import dataclass
 
-from pyeudiw.sd_jwt.schema import is_sd_jwt_format, is_sd_jwt_kb_format
+import pytest
+from pydantic import ValidationError
+
+from pyeudiw.sd_jwt.schema import (
+    VcSdJwtHeaderSchema,
+    is_sd_jwt_format,
+    is_sd_jwt_kb_format,
+)
+
+
+def test_vc_sd_jwt_header_schema_accepts_x5c_without_kid():
+    header = VcSdJwtHeaderSchema(
+        typ="dc+sd-jwt",
+        alg="ES256",
+        x5c=["MIID..."],
+    )
+    assert header.kid is None
+    assert header.x5c == ["MIID..."]
+
+
+def test_vc_sd_jwt_header_schema_rejects_string_x5c():
+    with pytest.raises(ValidationError):
+        VcSdJwtHeaderSchema(
+            typ="dc+sd-jwt",
+            alg="ES256",
+            x5c="MIID...",
+        )
+
+
+def test_vc_sd_jwt_header_schema_requires_kid_when_x5c_missing():
+    with pytest.raises(ValidationError):
+        VcSdJwtHeaderSchema(
+            typ="dc+sd-jwt",
+            alg="ES256",
+        )
 
 
 def test_is_sd_jwt_format():
