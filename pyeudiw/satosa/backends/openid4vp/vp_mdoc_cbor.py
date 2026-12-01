@@ -135,7 +135,9 @@ class VpMDocCbor(BaseVPParser):
         mdoc = MdocCbor()
         mdoc.loads(data=token)
 
-        if mdoc.verify() is False:
+        # Issuer chain trust is evaluated below by trust_evaluator; pymdoccbor
+        # only checks COSE/MSO integrity and hashes here.
+        if mdoc.verify(allow_untrusted_issuer=True) is False:
             raise MdocCborValidationError("Signature is invalid")
 
         expected_hash = None
@@ -176,6 +178,7 @@ class VpMDocCbor(BaseVPParser):
     def parse(self, token: str) -> dict:
         mdoc = MdocCbor()
         mdoc.loads(data=token)
-        mdoc.verify()
+        # Trust evaluation is owned by validate()/trust_evaluator.
+        mdoc.verify(allow_untrusted_issuer=True)
 
         return mdoc.disclosure_map
