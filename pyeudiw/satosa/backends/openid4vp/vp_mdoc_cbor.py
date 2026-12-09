@@ -60,14 +60,13 @@ def _load_mdoc(token: str) -> MdocCbor:
         mdoc.loads(data=binascii.hexlify(raw).decode())
         return mdoc
     except Exception:
-        pass
-    try:
-        mdoc.loads(data=token)
-        return mdoc
-    except Exception as err:
-        raise MdocCborValidationError(
-            "mdoc token is neither valid base64url nor hex DeviceResponse"
-        ) from err
+        try:
+            mdoc.loads(data=token)
+            return mdoc
+        except Exception as err:
+            raise MdocCborValidationError(
+                "mdoc token is neither valid base64url nor hex DeviceResponse"
+            ) from err
 
 
 def _unwrap_document(doc: object) -> dict:
