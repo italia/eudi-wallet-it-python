@@ -1,11 +1,18 @@
+import binascii
 import hashlib
+from base64 import urlsafe_b64decode
 from datetime import datetime, timezone
 
 import cbor2
 from cryptography.hazmat.primitives import serialization
+from pycose.keys import CoseKey
 from pymdoccbor.mdoc.verifier import MdocCbor
+from pymdoccbor.tools import cborlist2CoseSign1, thaw_cbor
 
 from pyeudiw.credential_presentation.base_vp_parser import BaseVPParser
+from pyeudiw.jwk import JWK
+from pyeudiw.jwk.jwks import find_jwk_by_thumbprint
+from pyeudiw.jwk.parse import parse_certificate
 from pyeudiw.satosa.backends.openid4vp.exceptions import (
     MdocCborValidationError,
     VPRevoked,
@@ -13,102 +20,180 @@ from pyeudiw.satosa.backends.openid4vp.exceptions import (
 from pyeudiw.status_list.helper import StatusListTokenHelper
 from pyeudiw.x509.verify import get_issuer_from_x5c
 
-# ISO 18013-7 Annex B (OpenID4VP): SessionTranscript must have deviceEngagementBytes=null,
-# eReaderKeyBytes=null, and handover with OpenID4VPHandover. CBOR map keys may be int or text.
-_ST_KEY_DEVICE_ENGAGEMENT = ("deviceEngagementBytes", 0)
-_ST_KEY_EREADER = ("eReaderKeyBytes", 1)
-_ST_KEY_HANDOVER = ("handover", 2)
-
-
-def _get_val(d: dict, keys: tuple) -> object:
-    for k in keys:
-        if k in d:
-            return d[k]
-    return None
-
-
 def openid4vp_handover_info_hash(
-    client_id: str, nonce: str, jwk_thumbprint: bytes, response_uri: str
+    client_id: str,
+    nonce: str,
+    jwk_thumbprint: bytes | None,
+    response_uri: str,
 ) -> bytes:
     """SHA-256 of the CBOR OpenID4VPHandoverInfo array."""
     encoded = cbor2.dumps([client_id, nonce, jwk_thumbprint, response_uri])
     return hashlib.sha256(encoded).digest()
 
 
-def _transcript_parts(st: object) -> tuple:
-    if isinstance(st, (list, tuple)) and len(st) == 3:
-        return st[0], st[1], st[2]
-    if isinstance(st, dict):
-        return (
-            _get_val(st, _ST_KEY_DEVICE_ENGAGEMENT),
-            _get_val(st, _ST_KEY_EREADER),
-            _get_val(st, _ST_KEY_HANDOVER),
+def build_openid4vp_session_transcript(
+    client_id: str,
+    nonce: str,
+    jwk_thumbprint: bytes | None,
+    response_uri: str,
+) -> list:
+    """Build SessionTranscript from verifier request state (OpenID4VP B.2.6.1)."""
+    return [
+        None,
+        None,
+        [
+            "OpenID4VPHandover",
+            openid4vp_handover_info_hash(
+                client_id, nonce, jwk_thumbprint, response_uri
+            ),
+        ],
+    ]
+
+
+def _load_mdoc(token: str) -> MdocCbor:
+    """Load a DeviceResponse from OpenID4VP base64url or legacy hex encoding."""
+    mdoc = MdocCbor()
+    if not isinstance(token, str) or not token:
+        raise MdocCborValidationError("mdoc token must be a non-empty string")
+    try:
+        raw = urlsafe_b64decode(token + "=" * (-len(token) % 4))
+        mdoc.loads(data=binascii.hexlify(raw).decode())
+        return mdoc
+    except Exception:
+        try:
+            mdoc.loads(data=token)
+            return mdoc
+        except Exception as err:
+            raise MdocCborValidationError(
+                "mdoc token is neither valid base64url nor hex DeviceResponse"
+            ) from err
+
+
+def _unwrap_document(doc: object) -> dict:
+    inner = doc.value if hasattr(doc, "value") else doc
+    if not isinstance(inner, dict):
+        raise MdocCborValidationError("invalid mdoc document")
+    return thaw_cbor(inner)
+
+
+def _device_signed_from_document(document: dict) -> dict:
+    ds = document.get("deviceSigned", document.get(2))
+    if not ds:
+        raise MdocCborValidationError("deviceSigned is required for mdoc presentation")
+    if isinstance(ds, (bytes, bytearray)):
+        try:
+            ds = cbor2.loads(ds)
+        except cbor2.CBORDecodeError as err:
+            raise MdocCborValidationError("invalid deviceSigned") from err
+    if not isinstance(ds, dict):
+        raise MdocCborValidationError("invalid deviceSigned")
+    return thaw_cbor(ds)
+
+
+def _device_namespaces(device_signed: dict) -> object:
+    ns = device_signed.get("nameSpaces", device_signed.get(0))
+    if ns is None:
+        raise MdocCborValidationError("deviceSigned.nameSpaces is required")
+    if isinstance(ns, (bytes, bytearray)):
+        try:
+            ns = cbor2.loads(ns)
+        except cbor2.CBORDecodeError as err:
+            raise MdocCborValidationError("invalid deviceSigned.nameSpaces") from err
+    return ns
+
+
+def _device_signature(device_signed: dict) -> list:
+    device_auth = device_signed.get("deviceAuth", device_signed.get(1))
+    if isinstance(device_auth, (bytes, bytearray)):
+        try:
+            device_auth = cbor2.loads(device_auth)
+        except cbor2.CBORDecodeError as err:
+            raise MdocCborValidationError("invalid deviceAuth") from err
+    if not isinstance(device_auth, dict):
+        raise MdocCborValidationError("deviceAuth is required for mdoc presentation")
+
+    signature = device_auth.get("deviceSignature", device_auth.get(0))
+    if signature is None:
+        raise MdocCborValidationError(
+            "deviceAuth.deviceSignature is required for mdoc presentation"
         )
-    raise MdocCborValidationError("invalid SessionTranscript in deviceSigned")
+    if isinstance(signature, (bytes, bytearray)):
+        try:
+            signature = cbor2.loads(signature)
+        except cbor2.CBORDecodeError as err:
+            raise MdocCborValidationError("invalid deviceSignature") from err
+    if not isinstance(signature, (list, tuple)) or len(signature) != 4:
+        raise MdocCborValidationError("invalid deviceSignature COSE_Sign1")
+    return thaw_cbor(signature)
 
 
-def _validate_session_transcript_openid4vp(
-    st: object, expected_hash: bytes | None = None
+def _mso_device_key(document) -> dict:
+    try:
+        device_key = document.issuersigned.issuer_auth.payload_as_dict["deviceKeyInfo"][
+            "deviceKey"
+        ]
+    except (AttributeError, KeyError, TypeError) as err:
+        raise MdocCborValidationError(
+            "MSO deviceKeyInfo.deviceKey is required for mdoc presentation"
+        ) from err
+    if not isinstance(device_key, dict):
+        raise MdocCborValidationError("invalid MSO deviceKey")
+    return thaw_cbor(device_key)
+
+
+def _device_authentication_bytes(
+    session_transcript: list, doctype: str, device_namespaces: object
+) -> bytes:
+    device_authentication = [
+        "DeviceAuthentication",
+        session_transcript,
+        doctype,
+        device_namespaces,
+    ]
+    return cbor2.dumps(cbor2.CBORTag(24, cbor2.dumps(device_authentication)))
+
+
+def _verify_device_auth(
+    mdoc: MdocCbor,
+    session_transcript: list,
 ) -> None:
-    """Validate SessionTranscript conforms to OpenID4VP 1.0 appendix B.2.6.1."""
-    dev_eng, ereader, handover = _transcript_parts(st)
-    if dev_eng is not None:
-        raise MdocCborValidationError(
-            "SessionTranscript must have deviceEngagementBytes=null for OpenID4VP"
-        )
-    if ereader is not None:
-        raise MdocCborValidationError(
-            "SessionTranscript must have eReaderKeyBytes=null for OpenID4VP"
-        )
-    if (
-        not isinstance(handover, (list, tuple))
-        or len(handover) != 2
-        or handover[0] != "OpenID4VPHandover"
-        or not isinstance(handover[1], (bytes, bytearray))
-    ):
-        raise MdocCborValidationError(
-            "SessionTranscript must include OpenID4VPHandover for OpenID4VP"
-        )
-    if expected_hash is not None and bytes(handover[1]) != expected_hash:
-        raise MdocCborValidationError("OpenID4VPHandover does not match the request")
+    """Verify DeviceAuth with the MSO deviceKey over the verifier SessionTranscript."""
+    raw_docs = mdoc.data_as_cbor_dict.get("documents", [])
+    if len(raw_docs) != len(mdoc.documents):
+        raise MdocCborValidationError("mdoc documents mismatch after issuerAuth verify")
+
+    for parsed_doc, raw_doc in zip(mdoc.documents, raw_docs):
+        document = _unwrap_document(raw_doc)
+        device_signed = _device_signed_from_document(document)
+        namespaces = _device_namespaces(device_signed)
+        signature = _device_signature(device_signed)
+        doctype = document.get("docType", document.get(0))
+        if not isinstance(doctype, str):
+            raise MdocCborValidationError("invalid mdoc docType")
+
+        payload = _device_authentication_bytes(session_transcript, doctype, namespaces)
+        try:
+            cose_msg = cborlist2CoseSign1(signature)
+            cose_msg.payload = payload
+            cose_msg.key = CoseKey.from_dict(_mso_device_key(parsed_doc))
+            if not cose_msg.verify_signature():
+                raise MdocCborValidationError("DeviceAuth signature is invalid")
+        except MdocCborValidationError:
+            raise
+        except Exception as err:
+            raise MdocCborValidationError(
+                f"DeviceAuth signature is invalid: {err}"
+            ) from err
 
 
-def _check_session_transcripts_in_mdoc(
-    mdoc: MdocCbor, expected_hash: bytes | None = None
-) -> None:
-    """When deviceSigned contains SessionTranscript, validate OpenID4VP profile."""
-    found = False
-    cdict = mdoc.data_as_cbor_dict
-    for doc in cdict.get("documents", []):
-        inner = doc.value if hasattr(doc, "value") else doc
-        if not isinstance(inner, dict):
-            continue
-        ds = inner.get("deviceSigned", inner.get(2))
-        if not ds:
-            continue
-        if isinstance(ds, bytes):
-            try:
-                ds = cbor2.loads(ds)
-            except cbor2.CBORDecodeError:
-                continue
-        if not isinstance(ds, dict):
-            continue
-        st = ds.get("sessionTranscript", ds.get(0))
-        if st is None:
-            continue
-        if isinstance(st, bytes):
-            try:
-                st = cbor2.loads(st)
-            except cbor2.CBORDecodeError:
-                raise MdocCborValidationError(
-                    "invalid SessionTranscript in deviceSigned"
-                )
-        if isinstance(st, (dict, list, tuple)):
-            _validate_session_transcript_openid4vp(st, expected_hash)
-            found = True
-    if expected_hash is not None and not found:
+def _assert_issuer_key_trusted(x5c: list[str], trusted_keys: list[dict]) -> None:
+    """Reject when the mdoc leaf key is not among trust-evaluator keys."""
+    leaf = parse_certificate(x5c[0])
+    if find_jwk_by_thumbprint(trusted_keys, leaf.thumbprint) is None:
+        trusted_fps = [JWK(key).thumbprint for key in trusted_keys]
         raise MdocCborValidationError(
-            "SessionTranscript must include OpenID4VPHandover for OpenID4VP"
+            "mdoc issuer authentication key is not among trusted issuer keys "
+            f"(leaf={leaf.thumbprint!r}, trusted={trusted_fps!r})"
         )
 
 
@@ -132,20 +217,22 @@ class VpMDocCbor(BaseVPParser):
         response_uri: str | None = None,
         jwk_thumbprint: bytes | None = None,
     ) -> None:
-        mdoc = MdocCbor()
-        mdoc.loads(data=token)
+        if not response_uri:
+            raise MdocCborValidationError(
+                "response_uri is required to verify mdoc DeviceAuth"
+            )
+
+        mdoc = _load_mdoc(token)
 
         # Issuer chain trust is evaluated below by trust_evaluator; pymdoccbor
         # only checks COSE/MSO integrity and hashes here.
         if mdoc.verify(allow_untrusted_issuer=True) is False:
             raise MdocCborValidationError("Signature is invalid")
 
-        expected_hash = None
-        if response_uri and jwk_thumbprint is not None:
-            expected_hash = openid4vp_handover_info_hash(
-                verifier_id, verifier_nonce, jwk_thumbprint, response_uri
-            )
-        _check_session_transcripts_in_mdoc(mdoc, expected_hash)
+        session_transcript = build_openid4vp_session_transcript(
+            verifier_id, verifier_nonce, jwk_thumbprint, response_uri
+        )
+        _verify_device_auth(mdoc, session_transcript)
 
         try:
             for document in mdoc.documents:
@@ -154,9 +241,12 @@ class VpMDocCbor(BaseVPParser):
                     for cert in document.issuersigned.issuer_auth.x509_certificates
                 ]
 
-                self.trust_evaluator.get_public_keys(
+                trusted_keys = self.trust_evaluator.get_public_keys(
                     get_issuer_from_x5c(x5c), {"x5c": x5c}
                 )
+                _assert_issuer_key_trusted(x5c, trusted_keys)
+        except MdocCborValidationError:
+            raise
         except Exception as e:
             raise MdocCborValidationError(f"Error validating keys: {e}")
 
@@ -176,9 +266,9 @@ class VpMDocCbor(BaseVPParser):
                 raise VPRevoked("Status list indicates that the token is revoked")
 
     def parse(self, token: str) -> dict:
-        mdoc = MdocCbor()
-        mdoc.loads(data=token)
+        mdoc = _load_mdoc(token)
         # Trust evaluation is owned by validate()/trust_evaluator.
         mdoc.verify(allow_untrusted_issuer=True)
 
-        return mdoc.disclosure_map
+        doctype = mdoc.documents[0].doctype if mdoc.documents else None
+        return {"doctype": doctype, **mdoc.disclosure_map}

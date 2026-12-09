@@ -1,166 +1,204 @@
-import os
+import binascii
 from datetime import date, datetime, timedelta, timezone
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+import cbor2
+import pycose.algorithms
 import pytest
-
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives import serialization
+from pycose.headers import Algorithm
+from pycose.keys import EC2Key
+from pycose.keys.curves import P256
+from pycose.messages import Sign1Message
 from pymdoccbor.mdoc.issuer import MdocCborIssuer
+from pymdoccbor.mdoc.verifier import MdocCbor
 from requests import Response
 
+from pyeudiw.jwk.parse import parse_certificate
 from pyeudiw.satosa.backends.openid4vp.authorization_request import (
     jwk_thumbprint_sha256,
 )
-from pyeudiw.satosa.backends.openid4vp.exceptions import VPRevoked
+from pyeudiw.satosa.backends.openid4vp.exceptions import (
+    MdocCborValidationError,
+    VPRevoked,
+)
 from pyeudiw.satosa.backends.openid4vp.vp_mdoc_cbor import (
     VpMDocCbor,
+    build_openid4vp_session_transcript,
     openid4vp_handover_info_hash,
 )
-from pyeudiw.storage.db_engine import DBEngine
-from pyeudiw.trust.dynamic import CombinedTrustEvaluator
-from pyeudiw.x509.chain_builder import ChainBuilder
 
-
-def base64url_to_int(val):
-    import base64
-
-    return int.from_bytes(base64.urlsafe_b64decode(val + "=="), "big")
-
-
-jwk = {
-    "kty": "EC",
-    "d": "i0HQiqDPXf-MqC776ztbgOCI9-eARhcUczqJ-7_httc",
-    "use": "sig",
-    "crv": "P-256",
-    "kid": "SQgNjv4yU8sfuafJ2DPWq2tnOlK1JSibd3V5KqYRhOk",
-    "x": "Q46FDkhMjewZIP9qP8ZKZIP-ZEemctvjxeP0l3vWHMI",
-    "y": "IT7lsGxdJewmonk9l1_TAVYx_nixydTtI1Sbn0LkfEA",
-    "alg": "ES256",
+ISSUER_PKEY = {
+    "KTY": "EC2",
+    "CURVE": "P_256",
+    "ALG": "ES256",
+    "D": b"<\xe5\xbc;\x08\xadF\x1d\xc5\x0czR'T&\xbb\x91\xac\x84\xdc\x9ce\xbf\x0b,\x00\xcb\xdd\xbf\xec\xa2\xa5",
+    "KID": b"demo-kid",
 }
 
-_d = base64url_to_int(jwk["d"])
-_x = base64url_to_int(jwk["x"])
-_y = base64url_to_int(jwk["y"])
-private_key = ec.EllipticCurvePrivateNumbers(
-    private_value=_d,
-    public_numbers=ec.EllipticCurvePublicNumbers(x=_x, y=_y, curve=ec.SECP256R1()),
-).private_key()
-
-chain = ChainBuilder()
-chain.gen_certificate(
-    cn="ca.example.com",
-    organization_name="Example CA",
-    country_name="IT",
-    dns="ca.example.com",
-    uri="https://ca.example.com",
-    crl_distr_point="http://ca.example.com/crl.pem",
-    ca=True,
-    path_length=1,
-    email_address="info@ca.example.com",
-)
-chain.gen_certificate(
-    cn="intermediate.example.com",
-    organization_name="Example Intermediate",
-    country_name="IT",
-    dns="intermediate.example.com",
-    uri="https://intermediate.example.com",
-    ca=True,
-    path_length=0,
-    email_address="info@intermediate.example.com",
-)
-chain.gen_certificate(
-    cn="example.com",
-    organization_name="Example Leaf",
-    country_name="IT",
-    dns="example.com",
-    uri="https://example.com",
-    private_key=private_key,
-    ca=False,
-    path_length=None,
-    email_address="info@example.com",
-)
-
-chain_der = chain.get_chain("DER")
-ca_der = chain.get_ca("DER")
-
-STORAGE_CONFIG = {
-    "mongo_db": {
-        "cache": {
-            "module": "pyeudiw.storage.mongo_cache",
-            "class": "MongoCache",
-            "init_params": {
-                "url": f"mongodb://{os.getenv('PYEUDIW_MONGO_TEST_AUTH_INLINE', '')}localhost:27017/?timeoutMS=15000",
-                "conf": {"db_name": "pyeudiw_test"},
-                "connection_params": {},
-            },
-        },
-        "storage": {
-            "module": "pyeudiw.storage.mongo_storage",
-            "class": "MongoStorage",
-            "init_params": {
-                "url": f"mongodb://{os.getenv('PYEUDIW_MONGO_TEST_AUTH_INLINE', '')}localhost:27017/?timeoutMS=15000",
-                "conf": {
-                    "db_name": "pyeudiw_test",
-                    "db_sessions_collection": "sessions",
-                    "db_trust_attestations_collection": "trust_attestations",
-                    "db_trust_anchors_collection": "trust_anchors",
-                    "db_trust_sources_collection": "trust_sources",
-                },
-                "connection_params": {},
-            },
-        },
-    }
-}
-
-trust_ev = CombinedTrustEvaluator.from_config(
-    {
-        "direct_trust_sd_jwt_vc": {
-            "module": "pyeudiw.trust.handler.direct_trust_sd_jwt_vc",
-            "class": "DirectTrustSdJwtVc",
-            "config": {
-                "jwk_endpoint": "/.well-known/jwt-vc-issuer",
-                "httpc_params": {
-                    "connection": {"ssl": True},
-                    "session": {"timeout": 6},
-                },
-            },
-        },
-        "x509": {
-            "module": "pyeudiw.trust.handler.x509",
-            "class": "X509Handler",
-            "config": {
-                "client_id": "x509_san_dns:example.com",
-                "include_issued_jwt_header_param": True,
-                "leaf_certificate_chains_by_ca": {
-                    "ca.example.com": chain_der,
-                },
-                "certificate_authorities": {
-                    "ca.example.com": ca_der,
-                    "https://credential-issuer.example.org": "-----BEGIN CERTIFICATE-----\nMIIB/jCCAaSgAwIBAgIUUMBi34bUh6gnoMbxypdmBk/JeUMwCgYIKoZIzj0EAwIw\nZDELMAkGA1UEBhMCVVMxEzARBgNVBAgMCkNhbGlmb3JuaWExFjAUBgNVBAcMDVNh\nbiBGcmFuY2lzY28xEzARBgNVBAoMCk15IENvbXBhbnkxEzARBgNVBAMMCm15c2l0\nZS5jb20wHhcNMjUwMzI1MTQyMTE0WhcNMjUwNDA0MTQyMTE0WjBkMQswCQYDVQQG\nEwJVUzETMBEGA1UECAwKQ2FsaWZvcm5pYTEWMBQGA1UEBwwNU2FuIEZyYW5jaXNj\nbzETMBEGA1UECgwKTXkgQ29tcGFueTETMBEGA1UEAwwKbXlzaXRlLmNvbTBZMBMG\nByqGSM49AgEGCCqGSM49AwEHA0IABEXbtJ1tl7OFv1FF4q3BSy7kFlDUxvdQr03c\ncT72OoZw/BR+q735qhltuHSuDeAt5O7yNbSbS0KQbQvf4HQWzDujNDAyMDAGA1Ud\nEQQpMCeGJWh0dHBzOi8vY3JlZGVudGlhbC1pc3N1ZXIuZXhhbXBsZS5vcmcwCgYI\nKoZIzj0EAwIDSAAwRQIgFgMjgF11XRv0E1rtNmWWOarprjbmu6tqOsulAMFXxV4C\nIQDrpFoPCc2uDlEY4BzS10prwAgonpZeg/lm8/ll0IjVkQ==\n-----END CERTIFICATE-----\n",
-                },
-                "private_keys": [
-                    jwk,
-                    {
-                        "kty": "RSA",
-                        "use": "sig",
-                        "alg": "RS256",
-                        "kid": "123114cf-ebef-48d9-9602-3be85e6e12dd",
-                        "d": "b41VkvQv083zdtsqX9Q4RqW6DOH7LcSMSSK-KaUi-jtR4SdPkans1vY9QwfZ1gL-iQm0UP50Txow1Xawnh_-O45efpTOJ0sEXno5gXregQQNXxum-ATh7npYTv3Zjfl1lw4GX9UvXwtko3zHA01OtvOdXxtDHtatvoojFEwTisBT5j9f_q7Dmmgmtml17U_M1heANv9O9PqOey2U7_wZRji2lLGpeP7DxeBpTVztyKdnBZCjBnwfyrES3eAPlO5GI3zWAxHuaSsms3F8WQKJqHQs8xDxHpC1MCPMqmnCZnrBxZXxeeg6gMuEJ72RtzziOwH2gr3alND6gpARwwgEYQ",
-                        "n": "oV1dBQQpxKhVpJzouceEvuJQ_0nIvK3GVF4FEKRunCWK1amBupkegZgIXq98WsvfNHLwKPhhFXO1unONb44Q51VeFet7ThWyJSB9dhXmr21wvqFA4HVQj4vGPLiGUmacKL-9W4vd_ElLyf1TEtcolUafEI83zfg6bsVkJrwdSRDkxYU5Kh28ayCgoaqXUwLsuR-xT5EiksJESHtqW5_8sqrp5v95UOxxK8NdbEQ54Fr2pfeKQ6Id5VyUlwOnfnV6zgJJ7qBM1NxcyQ7OkQHrh03LfoPF2Hl7-EuZ0ET8p9RVC7eC2NH033O9rSiWljwwsvmRG7nyVN7bkB5wbInp0Q",
-                        "e": "AQAB",
-                        "p": "0RHnCQZiI6VomMmRcfDyRgqZjUEHLPF17u4TAxqFys3-lgxuRCn8cjXkzJ7t9C0FmGNQy2zrwhQZRUlKotPwB9t0qTRwshqmG40O4EHfdgqu_sqNe8toCJ9xGqkDJFdYvmPy-SkqMYyszRf1GEwMjgj1Ncyx4WciaEbHZUllQo0",
-                        "q": "xZYanwkJJGOD4b7Z2PwCA_ubEYU8O2C3UoeINv2P5fXicXRK278o4WelaQBhyvDcPyS3lJyyusB_ro3Fax1fm4IDV1buITar671NzooWKOUQgG0MoVHS8k7qFmGXGDhFBrO_khsvc3FNAjdqkNpH5slo8AwvN2SrbHO3GX6aVVU",
-                        "dp": "tk7iJCCI24SVXQYH6k-tNB5yH5ag5zP3Hs5DjeVG3b4bTkSwsofaNs2AIl5EKTRJOMUB4yGrw6U7FAwBJVOib3eSlym_S8-pIUUzv6IxdgGC73M5RMXuhfZi7liLANmZ7QvDCDo5LNP6qy1E8FcAa6qsCKniQydn_X4aydvijNE",
-                        "dq": "Ml9mQg1Hq2NDiBXj7BGzYdiPXBQfmvO5SO0MqRhTy0i4hjwjqYo-ndiSrwZN6DMns2Fk_BpG5p2U76dtITXH3hlzSJz88LLDecI1R-akZ6CeaF9kzOvTX7sGqtYOczpFPsQsns8XddL40wvVu0Aq_Id0nV49211q5qdJktJX_lE",
-                        "qi": "rQ5SbqNeVrGOZ1rJXWbiAxux_-E1HBunOKWN6HQpoStLpRzJ6zz8aEXhSXMAnbeQOi1ZBS1escmlSupkgz4TEnrhionAJ2orIJ1rOiZIii7stJVkB3fs2LBoxs17Msj9AVrBA-tHhWpoBj63t-ahhEuxhgReq_0DjzQgcP7xUA",
-                    },
-                ],
-            },
-        },
+PID_DATA = {
+    "eu.europa.ec.eudiw.pid.1": {
+        "family_name": "Raffaello",
+        "given_name": "Mascetti",
+        "birth_date": "1922-03-13",
+        "birth_place": "Rome",
+        "birth_country": "IT",
     },
-    DBEngine(STORAGE_CONFIG),
-    default_client_id="default-client-id",
-)
+    "eu.europa.ec.eudiw.pid.it.1": {"tax_id_code": "TINIT-XXXXXXXXXXXXXXX"},
+}
+
+VERIFIER_ID = "https://example.com/"
+VERIFIER_NONCE = "1234567890"
+RESPONSE_URI = "https://example.com/response"
+
+
+def _device_key_pair():
+    private = EC2Key.generate_key(crv=P256)
+    public = {1: 2, -1: 1, -2: private.x, -3: private.y}
+    return private, public
+
+
+def _cert_info(san_url: str = "https://credential-issuer.example.org") -> dict:
+    return {
+        "country_name": "US",
+        "state_or_province_name": "California",
+        "locality_name": "San Francisco",
+        "organization_name": "Micov",
+        "common_name": "My Company",
+        "not_valid_before": datetime.now(timezone.utc) - timedelta(days=1),
+        "not_valid_after": datetime.now(timezone.utc) + timedelta(days=10),
+        "san_url": san_url,
+    }
+
+
+def _attach_device_signed(
+    signed: dict,
+    device_private_key: EC2Key,
+    *,
+    verifier_id: str = VERIFIER_ID,
+    verifier_nonce: str = VERIFIER_NONCE,
+    response_uri: str = RESPONSE_URI,
+    jwk_thumbprint: bytes | None = None,
+) -> str:
+    session_transcript = build_openid4vp_session_transcript(
+        verifier_id, verifier_nonce, jwk_thumbprint, response_uri
+    )
+    device_ns = cbor2.CBORTag(24, cbor2.dumps({}))
+    doctype = signed["documents"][0]["docType"]
+    payload = cbor2.dumps(
+        cbor2.CBORTag(
+            24,
+            cbor2.dumps(
+                ["DeviceAuthentication", session_transcript, doctype, device_ns]
+            ),
+        )
+    )
+    msg = Sign1Message(phdr={Algorithm: pycose.algorithms.Es256}, payload=payload)
+    msg.key = device_private_key
+    cose_obj = list(cbor2.loads(msg.encode(tag=False, sign=True)))
+    cose_obj[2] = None
+    signed["documents"][0]["deviceSigned"] = {
+        "nameSpaces": device_ns,
+        "deviceAuth": {"deviceSignature": cose_obj},
+    }
+    return binascii.hexlify(cbor2.dumps(signed, canonical=True)).decode()
+
+
+def issue_mdoc_cbor(
+    status_list: bool = False,
+    idx: int = 1,
+    *,
+    with_device_auth: bool = True,
+    issuer_private_key: dict | None = None,
+    san_url: str = "https://credential-issuer.example.org",
+    claims: dict | None = None,
+    device_private_key: EC2Key | None = None,
+    verifier_id: str = VERIFIER_ID,
+    verifier_nonce: str = VERIFIER_NONCE,
+    response_uri: str = RESPONSE_URI,
+    jwk_thumbprint: bytes | None = None,
+):
+    status = None
+    if status_list:
+        status = {
+            "status_list": {"idx": idx, "uri": "https://example.com/statuslists/1"}
+        }
+
+    if device_private_key is None:
+        device_private_key, device_public = _device_key_pair()
+    else:
+        device_public = {
+            1: 2,
+            -1: 1,
+            -2: device_private_key.x,
+            -3: device_private_key.y,
+        }
+
+    mdoci = MdocCborIssuer(
+        private_key=issuer_private_key or ISSUER_PKEY,
+        alg="ES256",
+        cert_info=_cert_info(san_url),
+    )
+    mdoci.new(
+        doctype="eu.europa.ec.eudiw.pid.1",
+        data=claims or PID_DATA,
+        validity={"issuance_date": "2024-12-31", "expiry_date": "2050-12-31"},
+        revocation=status,
+        devicekeyinfo=device_public,
+    )
+
+    if not with_device_auth:
+        return mdoci.dumps().decode(), device_private_key
+
+    token = _attach_device_signed(
+        mdoci.signed,
+        device_private_key,
+        verifier_id=verifier_id,
+        verifier_nonce=verifier_nonce,
+        response_uri=response_uri,
+        jwk_thumbprint=jwk_thumbprint,
+    )
+    return token, device_private_key
+
+
+def _leaf_jwk_from_token(token: str) -> dict:
+    mdoc = MdocCbor()
+    mdoc.loads(token)
+    mdoc.verify(allow_untrusted_issuer=True)
+    x5c = [
+        cert.public_bytes(encoding=serialization.Encoding.PEM).decode()
+        for cert in mdoc.documents[0].issuersigned.issuer_auth.x509_certificates
+    ]
+    return parse_certificate(x5c[0]).as_dict()
+
+
+def _trust_evaluator_returning_leaf(token: str) -> MagicMock:
+    trust = MagicMock()
+    trust.get_public_keys.return_value = [_leaf_jwk_from_token(token)]
+    return trust
+
+
+def _trust_evaluator_returning_other_key() -> MagicMock:
+    other = EC2Key.generate_key(crv=P256)
+    trust = MagicMock()
+    trust.get_public_keys.return_value = [
+        {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": binascii.b2a_base64(other.x, newline=False)
+            .decode()
+            .rstrip("=")
+            .replace("+", "-")
+            .replace("/", "_"),
+            "y": binascii.b2a_base64(other.y, newline=False)
+            .decode()
+            .rstrip("=")
+            .replace("+", "-")
+            .replace("/", "_"),
+        }
+    ]
+    return trust
+
 
 resp = Response()
 resp.status_code = 200
@@ -173,75 +211,16 @@ mock_staus_list_endpoint = patch(
 )
 
 
-def issue_mdoc_cbor(status_list: bool = False, idx: int = 1):
-    PKEY = {
-        "KTY": "EC2",
-        "CURVE": "P_256",
-        "ALG": "ES256",
-        "D": b"<\xe5\xbc;\x08\xadF\x1d\xc5\x0czR'T&\xbb\x91\xac\x84\xdc\x9ce\xbf\x0b,\x00\xcb\xdd\xbf\xec\xa2\xa5",
-        "KID": b"demo-kid",
-    }
-
-    PID_DATA = {
-        "eu.europa.ec.eudiw.pid.1": {
-            "family_name": "Raffaello",
-            "given_name": "Mascetti",
-            "birth_date": "1922-03-13",
-            "birth_place": "Rome",
-            "birth_country": "IT",
-        },
-        "eu.europa.ec.eudiw.pid.it.1": {"tax_id_code": "TINIT-XXXXXXXXXXXXXXX"},
-    }
-
-    status = None
-
-    if status_list:
-        status = {
-            "status_list": {"idx": idx, "uri": "https://example.com/statuslists/1"}
-        }
-
-    mdoci = MdocCborIssuer(
-        private_key=PKEY,
-        alg="ES256",
-        cert_info={
-            "country_name": "US",
-            "state_or_province_name": "California",
-            "locality_name": "San Francisco",
-            "organization_name": "Micov",
-            "common_name": "My Company",
-            "not_valid_before": datetime.now(timezone.utc) - timedelta(days=1),
-            "not_valid_after": datetime.now(timezone.utc) + timedelta(days=10),
-            "san_url": "https://credential-issuer.example.org",
-        },
-    )
-
-    mdoci.new(
-        doctype="eu.europa.ec.eudiw.pid.1",
-        data=PID_DATA,
-        validity={"issuance_date": "2024-12-31", "expiry_date": "2050-12-31"},
-        revocation=status,
-    )
-
-    return mdoci.dumps().decode()
-
-
 def test_handler_initialization():
-    ps = VpMDocCbor(
-        trust_evaluator=trust_ev,
-    )
-
-    assert isinstance(ps, VpMDocCbor), "Handler for 'vp_mdoc_cbor' format is incorrect."
+    ps = VpMDocCbor(trust_evaluator=MagicMock())
+    assert isinstance(ps, VpMDocCbor)
 
 
 def test_handler_correct_parsing():
-    ps = VpMDocCbor(
-        trust_evaluator=trust_ev,
-    )
+    vp_token, _ = issue_mdoc_cbor(with_device_auth=False)
+    parsed_tokens = VpMDocCbor(trust_evaluator=MagicMock()).parse(vp_token)
 
-    vp_token = issue_mdoc_cbor()
-    parsed_tokens = ps.parse(vp_token)
-
-    # birth_date may be datetime.date or string depending on pymdoccbor version
+    assert parsed_tokens["doctype"] == "eu.europa.ec.eudiw.pid.1"
     expected_birth_date = (date(1922, 3, 13), "1922-03-13")
     assert parsed_tokens["eu.europa.ec.eudiw.pid.1"]["family_name"] == "Raffaello"
     assert parsed_tokens["eu.europa.ec.eudiw.pid.1"]["given_name"] == "Mascetti"
@@ -256,14 +235,16 @@ def test_handler_correct_parsing():
 
 
 def test_handler_correct_validation():
-    ps = VpMDocCbor(
-        trust_evaluator=trust_ev,
-    )
-
-    vp_token = issue_mdoc_cbor()
+    vp_token, _ = issue_mdoc_cbor()
+    ps = VpMDocCbor(trust_evaluator=_trust_evaluator_returning_leaf(vp_token))
 
     with pytest.raises(VPRevoked, match="credential status list is missing"):
-        ps.validate(vp_token, "https://example.com/", "1234567890")
+        ps.validate(
+            vp_token,
+            VERIFIER_ID,
+            VERIFIER_NONCE,
+            response_uri=RESPONSE_URI,
+        )
 
 
 def test_openid4vp_handover_matches_spec_example():
@@ -289,33 +270,130 @@ def test_openid4vp_handover_matches_spec_example():
 
 
 def test_handler_correct_validation_with_status_list():
-    ps = VpMDocCbor(
-        trust_evaluator=trust_ev,
-    )
-
-    vp_token = issue_mdoc_cbor(status_list=True)
+    vp_token, _ = issue_mdoc_cbor(status_list=True)
+    ps = VpMDocCbor(trust_evaluator=_trust_evaluator_returning_leaf(vp_token))
 
     mock_staus_list_endpoint.start()
-    ps.validate(vp_token, "https://example.com/", "1234567890")
-    mock_staus_list_endpoint.stop()
+    try:
+        ps.validate(
+            vp_token,
+            VERIFIER_ID,
+            VERIFIER_NONCE,
+            response_uri=RESPONSE_URI,
+        )
+    finally:
+        mock_staus_list_endpoint.stop()
 
 
 def test_handler_correct_validation_with_status_list_revoked():
-    ps = VpMDocCbor(
-        trust_evaluator=trust_ev,
-    )
+    vp_token, _ = issue_mdoc_cbor(status_list=True, idx=0)
+    ps = VpMDocCbor(trust_evaluator=_trust_evaluator_returning_leaf(vp_token))
 
-    vp_token = issue_mdoc_cbor(status_list=True, idx=0)
-
+    mock_staus_list_endpoint.start()
     try:
-        mock_staus_list_endpoint.start()
+        with pytest.raises(VPRevoked, match="Status list indicates that the token is revoked"):
+            ps.validate(
+                vp_token,
+                VERIFIER_ID,
+                VERIFIER_NONCE,
+                response_uri=RESPONSE_URI,
+            )
+    finally:
+        mock_staus_list_endpoint.stop()
 
-        ps.validate(vp_token, "https://example.com/", "1234567890")
 
-        assert False, "Validation should have failed with revoked status list."
-    except Exception as e:
-        assert (
-            str(e) == "Status list indicates that the token is revoked"
-        ), "Incorrect exception message."
+def test_rejects_missing_device_auth():
+    vp_token, _ = issue_mdoc_cbor(status_list=True, with_device_auth=False)
+    ps = VpMDocCbor(trust_evaluator=_trust_evaluator_returning_leaf(vp_token))
+
+    mock_staus_list_endpoint.start()
+    try:
+        with pytest.raises(MdocCborValidationError, match="deviceSigned is required"):
+            ps.validate(
+                vp_token,
+                VERIFIER_ID,
+                VERIFIER_NONCE,
+                response_uri=RESPONSE_URI,
+            )
+    finally:
+        mock_staus_list_endpoint.stop()
+
+
+def test_rejects_device_auth_for_other_nonce():
+    vp_token, _ = issue_mdoc_cbor(status_list=True, verifier_nonce="original-nonce")
+    ps = VpMDocCbor(trust_evaluator=_trust_evaluator_returning_leaf(vp_token))
+
+    mock_staus_list_endpoint.start()
+    try:
+        with pytest.raises(MdocCborValidationError, match="DeviceAuth signature is invalid"):
+            ps.validate(
+                vp_token,
+                VERIFIER_ID,
+                "attacker-nonce",
+                response_uri=RESPONSE_URI,
+            )
+    finally:
+        mock_staus_list_endpoint.stop()
+
+
+def test_rejects_mdoc_when_leaf_key_not_among_trusted_keys():
+    """Federation/direct-trust fall-through returning another issuer key must not accept the mdoc."""
+    mallory_priv = EC2Key.generate_key(crv=P256)
+    mallory_issuer = {
+        "KTY": "EC2",
+        "CURVE": "P_256",
+        "ALG": "ES256",
+        "D": mallory_priv.d,
+        "KID": b"mallory-iss",
+    }
+    vp_token, _ = issue_mdoc_cbor(
+        status_list=True,
+        issuer_private_key=mallory_issuer,
+        claims={
+            "eu.europa.ec.eudiw.pid.1": {"given_name": "Mallory-as-anyone"},
+            "eu.europa.ec.eudiw.pid.it.1": {"tax_id_code": "TINIT-FORGED000000000"},
+        },
+    )
+    # Trust evaluator returns a trusted issuer key that is not Mallory's leaf.
+    ps = VpMDocCbor(trust_evaluator=_trust_evaluator_returning_other_key())
+
+    mock_staus_list_endpoint.start()
+    try:
+        with pytest.raises(
+            MdocCborValidationError,
+            match="mdoc issuer authentication key is not among trusted issuer keys",
+        ):
+            ps.validate(
+                vp_token,
+                VERIFIER_ID,
+                VERIFIER_NONCE,
+                response_uri=RESPONSE_URI,
+            )
+    finally:
+        mock_staus_list_endpoint.stop()
+
+
+def test_rejects_presentation_without_response_uri():
+    vp_token, _ = issue_mdoc_cbor(status_list=True)
+    ps = VpMDocCbor(trust_evaluator=_trust_evaluator_returning_leaf(vp_token))
+    with pytest.raises(MdocCborValidationError, match="response_uri is required"):
+        ps.validate(vp_token, VERIFIER_ID, VERIFIER_NONCE)
+
+
+def test_accepts_base64url_device_response():
+    import base64
+
+    vp_token_hex, _ = issue_mdoc_cbor(status_list=True)
+    vp_token_b64 = base64.urlsafe_b64encode(binascii.unhexlify(vp_token_hex)).decode().rstrip("=")
+    ps = VpMDocCbor(trust_evaluator=_trust_evaluator_returning_leaf(vp_token_hex))
+
+    mock_staus_list_endpoint.start()
+    try:
+        ps.validate(
+            vp_token_b64,
+            VERIFIER_ID,
+            VERIFIER_NONCE,
+            response_uri=RESPONSE_URI,
+        )
     finally:
         mock_staus_list_endpoint.stop()

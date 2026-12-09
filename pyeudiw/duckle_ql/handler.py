@@ -1,5 +1,5 @@
 import logging
-from typing import Any, Dict
+from typing import Any, Dict  # Any used by _presentation_token
 
 from pyeudiw.credential_presentation.base_vp_parser import BaseVPParser
 from pyeudiw.duckle_ql.attribute_mapper import (
@@ -24,6 +24,19 @@ METADATA_JWKS_CONFIG_KEY = "metadata_jwks"
 MSO_MDOC_FORMAT = "mso_mdoc"
 VC_SD_JWT_FORMAT = "vc+sd-jwt"
 DC_SD_JWT_FORMAT = "dc+sd-jwt"
+
+
+def _presentation_token(token_value: Any) -> str:
+    """DCQL vp_token entries may be a string or a one-element array of strings."""
+    if isinstance(token_value, list):
+        if len(token_value) != 1 or not isinstance(token_value[0], str):
+            raise InvalidVPToken(
+                "vp_token credential entry must be a string or a one-element string array"
+            )
+        return token_value[0]
+    if isinstance(token_value, str):
+        return token_value
+    raise InvalidVPToken("vp_token credential entry must be a string")
 
 
 class DuckleHandler(BaseVPParser):
@@ -67,7 +80,7 @@ class DuckleHandler(BaseVPParser):
         all_claims = {}
         credentials = self.queries.credentials
         for cred in credentials:
-            token_str = token[cred.id]
+            token_str = _presentation_token(token[cred.id])
             try:
                 if cred.format == VC_SD_JWT_FORMAT or cred.format == DC_SD_JWT_FORMAT:
                     parser = VpVcSdJwtParserVerifier(
@@ -119,7 +132,7 @@ class DuckleHandler(BaseVPParser):
             raise InvalidVPToken("Unexpected credential IDs in DCQL token")
 
         for cred in credentials:
-            token_str = token[cred.id]
+            token_str = _presentation_token(token[cred.id])
             try:
                 if cred.format == VC_SD_JWT_FORMAT or cred.format == DC_SD_JWT_FORMAT:
                     parser = VpVcSdJwtParserVerifier(
