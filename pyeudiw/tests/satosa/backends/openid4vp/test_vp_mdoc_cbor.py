@@ -220,6 +220,7 @@ def test_handler_correct_parsing():
     vp_token, _ = issue_mdoc_cbor(with_device_auth=False)
     parsed_tokens = VpMDocCbor(trust_evaluator=MagicMock()).parse(vp_token)
 
+    assert parsed_tokens["doctype"] == "eu.europa.ec.eudiw.pid.1"
     expected_birth_date = (date(1922, 3, 13), "1922-03-13")
     assert parsed_tokens["eu.europa.ec.eudiw.pid.1"]["family_name"] == "Raffaello"
     assert parsed_tokens["eu.europa.ec.eudiw.pid.1"]["given_name"] == "Mascetti"
@@ -377,3 +378,22 @@ def test_rejects_presentation_without_response_uri():
     ps = VpMDocCbor(trust_evaluator=_trust_evaluator_returning_leaf(vp_token))
     with pytest.raises(MdocCborValidationError, match="response_uri is required"):
         ps.validate(vp_token, VERIFIER_ID, VERIFIER_NONCE)
+
+
+def test_accepts_base64url_device_response():
+    import base64
+
+    vp_token_hex, _ = issue_mdoc_cbor(status_list=True)
+    vp_token_b64 = base64.urlsafe_b64encode(binascii.unhexlify(vp_token_hex)).decode().rstrip("=")
+    ps = VpMDocCbor(trust_evaluator=_trust_evaluator_returning_leaf(vp_token_hex))
+
+    mock_staus_list_endpoint.start()
+    try:
+        ps.validate(
+            vp_token_b64,
+            VERIFIER_ID,
+            VERIFIER_NONCE,
+            response_uri=RESPONSE_URI,
+        )
+    finally:
+        mock_staus_list_endpoint.stop()

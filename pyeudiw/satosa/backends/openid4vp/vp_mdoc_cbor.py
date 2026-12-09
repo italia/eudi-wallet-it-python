@@ -1,4 +1,6 @@
+import binascii
 import hashlib
+from base64 import urlsafe_b64decode
 from datetime import datetime, timezone
 
 import cbor2
@@ -46,6 +48,26 @@ def build_openid4vp_session_transcript(
             ),
         ],
     ]
+
+
+def _load_mdoc(token: str) -> MdocCbor:
+    """Load a DeviceResponse from OpenID4VP base64url or legacy hex encoding."""
+    mdoc = MdocCbor()
+    if not isinstance(token, str) or not token:
+        raise MdocCborValidationError("mdoc token must be a non-empty string")
+    try:
+        raw = urlsafe_b64decode(token + "=" * (-len(token) % 4))
+        mdoc.loads(data=binascii.hexlify(raw).decode())
+        return mdoc
+    except Exception:
+        pass
+    try:
+        mdoc.loads(data=token)
+        return mdoc
+    except Exception as err:
+        raise MdocCborValidationError(
+            "mdoc token is neither valid base64url nor hex DeviceResponse"
+        ) from err
 
 
 def _unwrap_document(doc: object) -> dict:
@@ -201,8 +223,7 @@ class VpMDocCbor(BaseVPParser):
                 "response_uri is required to verify mdoc DeviceAuth"
             )
 
-        mdoc = MdocCbor()
-        mdoc.loads(data=token)
+        mdoc = _load_mdoc(token)
 
         # Issuer chain trust is evaluated below by trust_evaluator; pymdoccbor
         # only checks COSE/MSO integrity and hashes here.
@@ -246,9 +267,9 @@ class VpMDocCbor(BaseVPParser):
                 raise VPRevoked("Status list indicates that the token is revoked")
 
     def parse(self, token: str) -> dict:
-        mdoc = MdocCbor()
-        mdoc.loads(data=token)
+        mdoc = _load_mdoc(token)
         # Trust evaluation is owned by validate()/trust_evaluator.
         mdoc.verify(allow_untrusted_issuer=True)
 
-        return mdoc.disclosure_map
+        doctype = mdoc.documents[0].doctype if mdoc.documents else None
+        return {"doctype": doctype, **mdoc.disclosure_map}
