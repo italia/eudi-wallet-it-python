@@ -181,6 +181,42 @@ def test_validate_oauth_client_attestation_valid(
     assert result["sub"] == _thumbprint(cnf_jwk)
 
 
+def test_validate_oauth_client_attestation_without_iss_uses_x5c(
+    wallet_provider_key, cnf_jwk
+):
+    payload = {
+        "sub": _thumbprint(cnf_jwk),
+        "exp": 9999999999,
+        "cnf": {"jwk": cnf_jwk},
+    }
+    header = {
+        "alg": "ES256",
+        "typ": "oauth-client-attestation+jwt",
+        "kid": wallet_provider_key.kid,
+        "x5c": ["MIID-dummy-certificate"],
+    }
+    token = JWS(json.dumps(payload), alg="ES256").sign_compact(
+        [wallet_provider_key], protected=header
+    )
+
+    def fail_trust(*args, **kwargs):
+        raise AssertionError("federation lookup must not run without iss")
+
+    leaf = type(
+        "Leaf",
+        (),
+        {"public_key": wallet_provider_key.serialize(private=False)},
+    )()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(_TRUST_CHAIN_TARGET, fail_trust)
+        mp.setattr("pyeudiw.satosa.utils.validation.parse_b64der", lambda _cert: leaf)
+        result = validate_oauth_client_attestation(
+            token, _AUTHORITY_HINTS, _HTTPC_PARAMS, ["ES256"]
+        )
+    assert "iss" not in result
+    assert result["sub"] == _thumbprint(cnf_jwk)
+
+
 def test_validate_oauth_client_attestation_unsupported_signing_alg(
     valid_oauth_client_attestation_jwt, trust_chain_result
 ):

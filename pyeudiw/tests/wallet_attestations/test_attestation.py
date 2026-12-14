@@ -148,3 +148,40 @@ def test_payload():
         WalletInstanceAttestationPayload.model_validate(
             WALLET_INSTANCE_ATTESTATION["payload"]
         )
+
+
+def test_payload_without_iss():
+    payload = {
+        "sub": "vbeXJksM45xphtANnCiG6mCyuU4jfGNzopGuKvogg9c",
+        "exp": 1687288395,
+        "cnf": {
+            "jwk": {
+                "alg": "ES256",
+                "kty": "EC",
+                "crv": "P-256",
+                "use": "sig",
+                "kid": "dd762e6f8b613193",
+                "x": "VcKVNBZ4IaBAYW3jxM4w3TJFVA7myeUGQyGt-g_yvpQ",
+                "y": "f-E-hYE3TAWKwhVv9pej9NABs9SX9XsNO80x57jFTyU",
+            }
+        },
+    }
+    WalletInstanceAttestationPayload.model_validate(payload)
+
+
+def test_wia_issuer_omits_iss():
+    from cryptojwt.jwk.ec import new_ec_key
+
+    from pyeudiw.wallet_attestations.issuers.wia import WiaJswIssuer
+
+    provider = new_ec_key(crv="P-256", use="sig", kid="wp-key", alg="ES256")
+    instance = new_ec_key(crv="P-256", use="sig", kid="wia-key", alg="ES256")
+    issuer = WiaJswIssuer(
+        "https://wallet-provider.example.org",
+        provider.serialize(private=True),
+        instance.serialize(private=False),
+        ["YQ=="],
+    )
+    payload = issuer._get_jwt_payload()
+    assert "iss" not in payload
+    assert payload["sub"]

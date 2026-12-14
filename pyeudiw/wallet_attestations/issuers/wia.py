@@ -62,6 +62,7 @@ class WiaJswIssuer(BaseJwsIssuer):
 
     def _get_jwt_payload(self) -> dict:
         claims = self._get_default_payload_claims()
+        claims.pop("iss", None)
         claims["sub"] = self._instance_pubkey_thumbprint
         claims["cnf"] = dict(jwk=self._instance_pubkey)
 

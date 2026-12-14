@@ -321,7 +321,16 @@ class FederationHandler(TrustHandlerInterface, BaseLogger):
         if not _is_valid:
             return False, trust_source
 
-        leaf_jwks = decode_jwt_payload(chain[0]).get("jwks", {}).get("keys", [])
+        leaf_payload = decode_jwt_payload(chain[0])
+        if leaf_payload.get("sub") != trust_source.entity_id:
+            logger.warning(
+                "Trust chain leaf sub %s does not match entity_id %s",
+                leaf_payload.get("sub"),
+                trust_source.entity_id,
+            )
+            return False, trust_source
+
+        leaf_jwks = leaf_payload.get("jwks", {}).get("keys", [])
 
         trust_source.add_trust_param(
             FederationHandler._TRUST_TYPE,

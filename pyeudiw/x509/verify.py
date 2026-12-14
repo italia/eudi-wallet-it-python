@@ -4,6 +4,7 @@ import re
 from datetime import datetime, timezone
 from ssl import DER_cert_to_PEM_cert, PEM_cert_to_DER_cert
 from typing import Optional
+from urllib.parse import urlparse
 
 from cryptography import x509
 from cryptography.hazmat.backends import default_backend
@@ -428,6 +429,41 @@ def get_get_subject_name(der: bytes) -> Optional[str]:
 
     # alternatively erturn the rfc4514 string
     return cert.subject.rfc4514_string()
+
+
+def certificate_binds_entity_id(cert: bytes | str, entity_id: str | None) -> bool:
+    """
+    Return whether ``entity_id`` is the leaf certificate's subject.
+
+    A match is a SAN URI equal to ``entity_id``, an ``entity_id`` equal to a
+    SAN dNSName, or an ``https`` ``entity_id`` whose host is a SAN dNSName.
+    """
+    if not isinstance(entity_id, str) or not entity_id:
+        return False
+
+    loaded = load_der_x509_certificate(to_DER_cert(cert))
+    try:
+        san = loaded.extensions.get_extension_for_class(
+            x509.SubjectAlternativeName
+        ).value
+    except x509.ExtensionNotFound:
+        return False
+
+    if entity_id in san.get_values_for_type(x509.UniformResourceIdentifier):
+        return True
+
+    dns_names = san.get_values_for_type(x509.DNSName)
+    entity_dns = entity_id.casefold()
+    if any(name.casefold() == entity_dns for name in dns_names):
+        return True
+
+    parsed = urlparse(entity_id)
+    if parsed.scheme.lower() == "https" and parsed.hostname:
+        host = parsed.hostname.casefold()
+        if any(name.casefold() == host for name in dns_names):
+            return True
+
+    return False
 
 
 def get_issuer_from_x5c(x5c: list[bytes] | list[str]) -> Optional[str]:

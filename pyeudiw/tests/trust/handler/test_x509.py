@@ -9,8 +9,10 @@ from pyeudiw.jwk.parse import parse_b64der, parse_certificate
 from pyeudiw.tests.settings import DEFAULT_X509_LEAF_JWK, DEFAULT_X509_LEAF_PRIVATE_KEY
 from pyeudiw.tests.x509.test_x509 import gen_chain
 from pyeudiw.tools.utils import iat_now
+from pyeudiw.storage.exceptions import EntryNotFound
+from pyeudiw.trust.dynamic import CombinedTrustEvaluator
 from pyeudiw.trust.handler.exceptions import InvalidTrustHandlerConfiguration
-from pyeudiw.trust.handler.x509 import X509Handler
+from pyeudiw.trust.handler.x509 import X509Handler, leaf_certificate_hash
 from pyeudiw.trust.model.trust_source import TrustSourceData
 from pyeudiw.x509.chain_builder import ChainBuilder
 from pyeudiw.x509.crl_builder import CRLBuilder
@@ -115,6 +117,79 @@ def test_issued_x5c_omits_trust_anchor():
     issued_last = parse_b64der(header["x5c"][-1]).thumbprint
     assert issued_last == parse_certificate(chain[-2]).thumbprint
     assert issued_last != parse_certificate(chain[-1]).thumbprint
+
+
+class _MemoryTrustDb:
+    def __init__(self):
+        self.sources = {}
+
+    def get_trust_source(self, issuer):
+        stored = self.sources.get(issuer)
+        if not stored:
+            raise EntryNotFound(issuer)
+        return dict(stored)
+
+    def add_trust_source(self, source):
+        self.sources[source["entity_id"]] = dict(source)
+
+
+def _example_chain() -> list:
+    return gen_chain(
+        leaf_cn="example.com",
+        leaf_dns="example.com",
+        leaf_uri="https://example.com",
+        leaf_private_key=DEFAULT_X509_LEAF_PRIVATE_KEY,
+    )
+
+
+def test_x509_hash_client_id_matches_leaf():
+    chain = _example_chain()
+    client_id = "x509_hash:" + leaf_certificate_hash(chain[0])
+    trust_handler = X509Handler(
+        client_id=client_id,
+        leaf_certificate_chains_by_ca={"ca.example.com": chain},
+        private_keys=[DEFAULT_X509_LEAF_JWK],
+        certificate_authorities={"ca.example.com": chain[-1]},
+        include_issued_jwt_header_param=False,
+    )
+    trust_source = TrustSourceData.empty(client_id)
+    trust_handler.extract_and_update_trust_materials(client_id, trust_source)
+    header = trust_handler.extract_jwt_header_trust_parameters(trust_source)
+    assert len(header["x5c"]) == 2
+    assert parse_b64der(header["x5c"][-1]).thumbprint != parse_certificate(
+        chain[-1]
+    ).thumbprint
+
+
+def test_x509_hash_client_id_rejects_wrong_hash():
+    chain = _example_chain()
+    with pytest.raises(InvalidTrustHandlerConfiguration, match="leaf certificate hash"):
+        X509Handler(
+            client_id="x509_hash:not-the-leaf",
+            leaf_certificate_chains_by_ca={"ca.example.com": chain},
+            private_keys=[DEFAULT_X509_LEAF_JWK],
+            certificate_authorities={"ca.example.com": chain[-1]},
+        )
+
+
+def test_x509_hash_request_header_ignores_opt_in_flag():
+    chain = _example_chain()
+    trust_handler = X509Handler(
+        client_id="x509_san_dns:example.com",
+        leaf_certificate_chains_by_ca={"ca.example.com": chain},
+        private_keys=[DEFAULT_X509_LEAF_JWK],
+        certificate_authorities={"ca.example.com": chain[-1]},
+        include_issued_jwt_header_param=False,
+    )
+    issuer = "x509_hash:" + leaf_certificate_hash(chain[0])
+    evaluator = CombinedTrustEvaluator(
+        [trust_handler], _MemoryTrustDb(), mode="update_first"
+    )
+    header = evaluator.get_jwt_header_trust_parameters(issuer)
+    assert len(header["x5c"]) == 2
+
+    other = evaluator.get_jwt_header_trust_parameters("x509_hash:not-the-leaf")
+    assert "x5c" not in other
 
 
 def test_configured_chain_without_trust_anchor():
@@ -226,6 +301,34 @@ def test_validate_chain_without_trust_anchor():
     stored_last = parse_certificate(stored[-1]).thumbprint
     assert stored_last == parse_certificate(chain[-2]).thumbprint
     assert stored_last != parse_certificate(chain[-1]).thumbprint
+
+
+def test_validate_trust_material_binds_entity_id_to_leaf_san():
+    chain = gen_chain(
+        leaf_cn="example.com",
+        leaf_dns="example.com",
+        leaf_uri="https://example.com",
+        leaf_private_key=DEFAULT_X509_LEAF_PRIVATE_KEY,
+    )
+    trust_handler = _handler_for_chain(chain)
+    presented = chain[:-1]
+
+    for entity_id in (
+        "example.com",
+        "EXAMPLE.COM",
+        "https://example.com",
+        "https://example.com/issuer",
+    ):
+        valid, _updated = trust_handler.validate_trust_material(
+            presented, TrustSourceData.empty(entity_id)
+        )
+        assert valid, entity_id
+
+    valid, updated = trust_handler.validate_trust_material(
+        presented, TrustSourceData.empty("https://issuer-b.example.org")
+    )
+    assert not valid
+    assert not updated.has_trust_param("x509")
 
 
 def test_fail_if_all_chains_are_invalid():

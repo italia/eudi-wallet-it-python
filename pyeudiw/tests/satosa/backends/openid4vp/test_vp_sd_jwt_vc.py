@@ -15,6 +15,7 @@ from pyeudiw.sd_jwt.issuer import SDJWTIssuer
 from pyeudiw.sd_jwt.utils.yaml_specification import yaml_load_specification
 from pyeudiw.storage.db_engine import DBEngine
 from pyeudiw.tests.federation.base import (
+    leaf_cred,
     leaf_cred_jwk,
     leaf_wallet_jwk,
     ta_jwk,
@@ -24,7 +25,6 @@ from pyeudiw.tests.settings import (
     _METADATA,
     CONFIG,
     CREDENTIAL_ISSUER_CONF,
-    CREDENTIAL_ISSUER_ENTITY_ID,
     jwk,
 )
 from pyeudiw.tools.utils import exp_from_now, iat_now
@@ -39,7 +39,7 @@ def issue_sd_jwt(
     invalid_trust_chain: bool = False,
 ) -> dict:
     settings = CREDENTIAL_ISSUER_CONF
-    settings["issuer"] = CREDENTIAL_ISSUER_ENTITY_ID
+    settings["issuer"] = leaf_cred["sub"]
     settings["default_exp"] = CONFIG["jwt"]["default_exp"]
 
     claims = {
@@ -200,9 +200,7 @@ def test_handler_correct_parsing():
     }
 
     assert parsed_tokens["key_binding"] is True, "Key binding is not present."
-    assert (
-        parsed_tokens["iss"] == "https://issuer.example.com"
-    ), "Issuer is not correct."
+    assert parsed_tokens["iss"] == leaf_cred["sub"]
 
 
 def test_handler_correct_validation():

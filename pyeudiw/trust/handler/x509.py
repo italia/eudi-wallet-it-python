@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import logging
 from pathlib import Path
 from typing import Optional, Union
@@ -13,6 +15,7 @@ from pyeudiw.x509.crl_helper import CRLHelper
 from pyeudiw.x509.exceptions import CRLParseError, CRLReadError
 from pyeudiw.x509.verify import (
     PEM_cert_to_B64DER_cert,
+    certificate_binds_entity_id,
     get_certificate_type,
     get_expiry_date_from_x5c,
     get_x509_info,
@@ -23,6 +26,14 @@ from pyeudiw.x509.verify import (
 )
 
 logger = logging.getLogger(__name__)
+
+_X509_HASH_PREFIX = "x509_hash:"
+
+
+def leaf_certificate_hash(cert: str | bytes) -> str:
+    """base64url SHA-256 of the DER certificate, without padding."""
+    digest = hashlib.sha256(to_DER_cert(cert)).digest()
+    return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
 
 
 def _strip_pem(cert: Union[bytes, str]) -> Union[bytes, str]:
@@ -144,6 +155,12 @@ class X509Handler(TrustHandlerInterface):
         ]
 
         has_a_valid_chain = False
+        expects_certificate_hash = self.client_id.startswith(_X509_HASH_PREFIX)
+        expected_leaf_hash = (
+            self.client_id[len(_X509_HASH_PREFIX) :]
+            if expects_certificate_hash
+            else None
+        )
         client_id_dns = self.client_id.split(":")[-1].split("://")[-1].split("/")[0]
         failure_reasons: list[str] = []
 
@@ -188,22 +205,32 @@ class X509Handler(TrustHandlerInterface):
                 )
                 continue
 
-            found_client_id = False
-            for cert in pem_chain[:-1]:
-                if get_x509_info(cert) == client_id_dns:
-                    found_client_id = True
-                    break
+            if expects_certificate_hash:
+                found_client_id = (
+                    leaf_certificate_hash(pem_chain[0]) == expected_leaf_hash
+                )
+            else:
+                found_client_id = False
+                for cert in pem_chain[:-1]:
+                    if get_x509_info(cert) == client_id_dns:
+                        found_client_id = True
+                        break
 
             if not found_client_id:
-                try:
-                    leaf_sans = [get_x509_info(cert_pem) for cert_pem in pem_chain[:-1]]
-                except Exception as err:
-                    leaf_sans = [f"<parse error: {err}>"]
-                reason = (
-                    f"CA {ca_key!r}: no certificate in the chain has SAN/CN matching client_id DNS {client_id_dns!r}. "
-                    f"Leaf/intermediate SANs in chain: {leaf_sans}. "
-                    f"Set client_id to x509_san_dns:<your-leaf-dns> (e.g. x509_san_dns:{client_id_dns}) or fix the leaf certificate SAN."
-                )
+                if expects_certificate_hash:
+                    reason = (
+                        f"CA {ca_key!r}: leaf certificate hash does not match client_id {self.client_id!r}."
+                    )
+                else:
+                    try:
+                        leaf_sans = [get_x509_info(cert_pem) for cert_pem in pem_chain[:-1]]
+                    except Exception as err:
+                        leaf_sans = [f"<parse error: {err}>"]
+                    reason = (
+                        f"CA {ca_key!r}: no certificate in the chain has SAN/CN matching client_id DNS {client_id_dns!r}. "
+                        f"Leaf/intermediate SANs in chain: {leaf_sans}. "
+                        f"Set client_id to x509_san_dns:<your-leaf-dns> (e.g. x509_san_dns:{client_id_dns}) or fix the leaf certificate SAN."
+                    )
                 failure_reasons.append(reason)
                 logger.error(
                     "Invalid x509 leaf certificate using CA %s. Unmatching client id (%s); the chain will be removed",
@@ -262,15 +289,23 @@ class X509Handler(TrustHandlerInterface):
                 if failure_reasons
                 else " (no detailed reasons captured)"
             )
+            if expects_certificate_hash:
+                identity = (
+                    "(1) client_id must be x509_hash:<base64url SHA-256 of the leaf DER>. "
+                )
+                expected = f"Expected leaf certificate hash: {expected_leaf_hash!r}. "
+            else:
+                identity = "(1) client_id must be x509_san_dns:<dns> matching leaf SAN. "
+                expected = f"Expected leaf SAN DNS: {client_id_dns!r}. "
             guidance = (
-                "How to resolve: (1) client_id must be x509_san_dns:<dns> matching leaf SAN. "
+                f"How to resolve: {identity}"
                 "(2) Leaf cert must be issued for the same key as metadata_jwks[0]; regenerate chain with that key. "
                 "(3) Chain order [leaf, intermediate, optional root]; root must match certificate_authorities. "
                 "(4) All certs valid and signed by next in chain."
             )
             raise InvalidTrustHandlerConfiguration(
                 f"No valid x509 certificate chains for client {self.client_id}. "
-                f"Expected leaf SAN DNS: {client_id_dns!r}. "
+                f"{expected}"
                 f"Chains checked: {list(leaf_certificate_chains_by_ca.keys())}. Failures: {reasons_text}. "
                 f"{guidance}"
             )
@@ -329,35 +364,48 @@ class X509Handler(TrustHandlerInterface):
             return x5c[:-1]
         return list(x5c)
 
+    def _store_chain(
+        self, trust_source: TrustSourceData, chain: list, ca_name: str
+    ) -> bool:
+        crls = self._extract_crls(trust_source, chain)
+        if not self._verify_chain(chain, crls):
+            logger.error(
+                "Invalid x509 certificate chain using CA %s. Chain will be ignored",
+                ca_name,
+            )
+            return False
+
+        exp = get_expiry_date_from_x5c(chain)
+        trust_source.add_trust_param(
+            X509Handler._TRUST_TYPE,
+            TrustEvaluationType(
+                attribute_name="x5c",
+                x5c=to_pem_list(chain),
+                expiration_date=timestamp_from_datetime(exp),
+                jwks=self.private_keys,
+                trust_handler_name=self.name,
+                crls=[crl.serialize() for crl in crls],
+            ),
+        )
+        return True
+
     def extract_and_update_trust_materials(
         self, issuer: str, trust_source: TrustSourceData
     ) -> TrustSourceData:
         # Return the first valid chain
+        if isinstance(issuer, str) and issuer.startswith(_X509_HASH_PREFIX):
+            expected_hash = issuer[len(_X509_HASH_PREFIX) :]
+            for ca_name, chain in self.leaf_certificate_chains_by_ca.items():
+                if not chain or leaf_certificate_hash(chain[0]) != expected_hash:
+                    continue
+                if self._store_chain(trust_source, chain, ca_name):
+                    return trust_source
+            return trust_source
+
         if issuer.split("://")[-1].split("/")[0] == self.client_id.split(":", 1)[-1]:
             for ca_name, chain in self.leaf_certificate_chains_by_ca.items():
-                crls = self._extract_crls(trust_source, chain)
-
-                if not self._verify_chain(chain, crls):
-                    logger.error(
-                        f"Invalid x509 certificate chain using CA {ca_name}. Chain will be ignored"
-                    )
-                    continue
-
-                exp = get_expiry_date_from_x5c(chain)
-
-                trust_source.add_trust_param(
-                    X509Handler._TRUST_TYPE,
-                    TrustEvaluationType(
-                        attribute_name="x5c",
-                        x5c=to_pem_list(chain),
-                        expiration_date=timestamp_from_datetime(exp),
-                        jwks=self.private_keys,
-                        trust_handler_name=self.name,
-                        crls=[crl.serialize() for crl in crls],
-                    ),
-                )
-
-                return trust_source
+                if self._store_chain(trust_source, chain, ca_name):
+                    return trust_source
 
         return trust_source
 
@@ -372,6 +420,13 @@ class X509Handler(TrustHandlerInterface):
         valid = self._verify_chain(chain, crls)
 
         if not valid:
+            return False, trust_source
+
+        if not certificate_binds_entity_id(chain[0], trust_source.entity_id):
+            logger.error(
+                "x509 leaf certificate does not bind entity_id %s",
+                trust_source.entity_id,
+            )
             return False, trust_source
 
         exp = get_expiry_date_from_x5c(chain)
