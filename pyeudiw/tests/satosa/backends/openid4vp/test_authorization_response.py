@@ -46,7 +46,7 @@ def test_direct_post_parser_good_case():
 
     ctx = Context()
     ctx.request_method = "POST"
-    vp_token = {"personal id data": "qwe.rty.uio~asd.fgh.jkl"}
+    vp_token = {"personal id data": ["qwe.rty.uio~asd.fgh.jkl"]}
     state = "123456"
     # case 0: vp_token is dict (DCQL flow)
     ctx.request = {
@@ -73,7 +73,7 @@ def test_direct_post_parser_without_content_type_header():
     ctx = Context()
     ctx.request_method = "POST"
     ctx.http_headers = {"HTTP_HOST": "verifier.example.org", "REMOTE_ADDR": "127.0.0.1"}
-    vp_token = {"personal id data": "qwe.rty.uio~asd.fgh.jkl"}
+    vp_token = {"personal id data": ["qwe.rty.uio~asd.fgh.jkl"]}
     ctx.request = {"vp_token": json.dumps(vp_token), "state": "123456"}
 
     resp = parser.parse_and_validate(ctx)
@@ -99,7 +99,7 @@ def test_direct_post_response_bad_parse_case():
 
     ctx = Context()
     ctx.request_method = "GET"
-    vp_token = {"personal id data": "qwe.rty.uio~asd.fgh.jkl"}
+    vp_token = {"personal id data": ["qwe.rty.uio~asd.fgh.jkl"]}
     state = "123456"
     ctx.qs_params = {
         "vp_token": json.dumps(vp_token),
@@ -141,7 +141,7 @@ def test_direct_post_jwt_jwe_parser_good_case(jwe_helper, jws_helper):
 
     ctx = Context()
     ctx.request_method = "POST"
-    vp_token = {"personal id data": "qwe.rty.uio~asd.fgh.jkl"}
+    vp_token = {"personal id data": ["qwe.rty.uio~asd.fgh.jkl"]}
     state = "123456"
 
     data = {"vp_token": vp_token, "state": state}
@@ -163,7 +163,7 @@ def test_direct_post_jwt_jwe_parser_bad_parse_case(jwe_helper, jws_helper):
 
     ctx = Context()
     ctx.request_method = "GET"
-    vp_token = {"personal id data": "qwe.rty.uio~asd.fgh.jkl"}
+    vp_token = {"personal id data": ["qwe.rty.uio~asd.fgh.jkl"]}
     state = "123456"
     ctx.qs_params = {
         "response": _encrypt(jwe_helper, {"vp_token": vp_token, "state": state})
@@ -212,7 +212,7 @@ def test_direct_post_jwt_jwe_parser_bad_validation_case(jwe_helper, jws_helper):
 
     ctx = Context()
     ctx.request_method = "POST"
-    vp_token = {"personal id data": "qwe.rty.uio~asd.fgh.jkl"}
+    vp_token = {"personal id data": ["qwe.rty.uio~asd.fgh.jkl"]}
     state = "123456"
     data = {"vp_token": vp_token, "state": state}
     ctx.request = {"response": wrong_helper.encrypt(data)}
@@ -270,7 +270,7 @@ def test_direct_post_jwt_jws_parser_good_case(jwe_helper, jws_helper):
 
     ctx = Context()
     ctx.request_method = "POST"
-    vp_token = {"personal id data": "qwe.rty.uio~asd.fgh.jkl"}
+    vp_token = {"personal id data": ["qwe.rty.uio~asd.fgh.jkl"]}
     state = "123456"
 
     data = {"vp_token": vp_token, "state": state}
@@ -299,7 +299,7 @@ def test_direct_post_jwt_jws_parser_bad_parse_case(jwe_helper, jws_helper):
 
     ctx = Context()
     ctx.request_method = "POST"
-    vp_token = {"personal id data": "qwe.rty.uio~asd.fgh.jkl"}
+    vp_token = {"personal id data": ["qwe.rty.uio~asd.fgh.jkl"]}
     state = "123456"
     data = {"vp_token": vp_token, "state": state}
     ctx.request = {"response": wrong_helper.sign(data)}
@@ -321,7 +321,7 @@ def test_direct_post_jwt_jws_parser_bad_validation_case(jwe_helper, jws_helper):
 
     ctx = Context()
     ctx.request_method = "POST"
-    vp_token = {"personal id data": "qwe.rty.uio~asd.fgh.jkl"}
+    vp_token = {"personal id data": ["qwe.rty.uio~asd.fgh.jkl"]}
     state = "123456"
     data = {"vp_token": vp_token, "state": state}
     ctx.request = {"response": jws_helper.sign(data)[:-1]}  # tamper with the signature

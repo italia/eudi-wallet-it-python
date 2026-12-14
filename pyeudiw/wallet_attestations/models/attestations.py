@@ -38,7 +38,7 @@ class WalletInstanceAttestationHeader(BaseModel):
 
 
 class WalletInstanceAttestationPayload(BaseModel):
-    iss: HttpUrl
+    iss: Optional[HttpUrl] = None
     sub: str
     exp: int
     cnf: CNFSchema

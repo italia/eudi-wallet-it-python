@@ -18,6 +18,7 @@ from pyeudiw.trust.exceptions import (
 from pyeudiw.trust.handler.direct_trust_jar import DirectTrustJar
 from pyeudiw.trust.handler.direct_trust_sd_jwt_vc import DirectTrustSdJwtVc
 from pyeudiw.trust.handler.interface import TrustHandlerInterface
+from pyeudiw.trust.handler.x509 import X509Handler, _X509_HASH_PREFIX
 from pyeudiw.trust.model.trust_source import TrustSourceData
 
 logger = logging.getLogger(__name__)
@@ -342,7 +343,10 @@ class CombinedTrustEvaluator(BaseLogger):
         trust_source = self._get_trust_source(issuer, force_update)
         headers_params = {}
         for handler in self.handlers:
-            if getattr(handler, INCLUDE_JWT_HEADER_CONFIG_NAME, None):
+            required_x5c = isinstance(issuer, str) and issuer.startswith(
+                _X509_HASH_PREFIX
+            ) and isinstance(handler, X509Handler)
+            if required_x5c or getattr(handler, INCLUDE_JWT_HEADER_CONFIG_NAME, None):
                 if header := handler.extract_jwt_header_trust_parameters(trust_source):
                     headers_params.update(header)
         return headers_params

@@ -43,15 +43,15 @@ mdoci = MdocCborIssuer(
 
 def create_verifiable_presentations(request_nonce: str, request_aud: str) -> dict:
     return  {
-        "personal id data": create_holder_test_data(create_issuer_test_data(),request_nonce,request_aud),
-        "wallet attestation": create_mso_mdoc(
+        "personal id data": [create_holder_test_data(create_issuer_test_data(),request_nonce,request_aud)],
+        "wallet attestation": [create_mso_mdoc(
             {
                 "eu.europa.ec.eudiw.pid.1": {
                     "wallet_link": "https://user.example.com/wallet/abc123",
                     "wallet_name": "Mario’s eID Wallet"
                 }
             }
-        ),
+        )],
     }
 
 def create_wallet_attestation_data() -> dict[Literal["jws"] | Literal["issuance"], str]:

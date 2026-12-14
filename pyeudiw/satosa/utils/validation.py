@@ -4,6 +4,7 @@ from typing import Optional
 from cryptojwt.jwk.jwk import key_from_jwk_dict
 
 from pyeudiw.federation.trust_chain_builder import TrustChainBuilder
+from pyeudiw.jwk.parse import parse_b64der
 from pyeudiw.wallet_attestations import WalletInstanceAttestationHeader, WalletInstanceAttestationPayload
 
 from pyeudiw.jwt.exceptions import JWSVerificationError, JWTInvalidElementPosition, JWTDecodeError
@@ -205,11 +206,20 @@ def validate_oauth_client_attestation(client_attestation: str, authority_hints: 
         logger.error("Invalid OAuth-Client-Attestation: %s", exc)
         raise InvalidRequestException("JWT validation failed: OAuth-Client-Attestation-PoP invalid structure") from exc
 
-    if not (iss_ec_jwt := validate_subject_trust_chain(attestation_jwt_payload["iss"], authority_hints, httpc_params)):
-        raise InvalidRequestException("Invalid Trust Chain: Cannot verify issuer for OAuth-Client-Attestation")
+    issuer = attestation_jwt_payload.get("iss")
+    if issuer:
+        if not (iss_ec_jwt := validate_subject_trust_chain(issuer, authority_hints, httpc_params)):
+            raise InvalidRequestException("Invalid Trust Chain: Cannot verify issuer for OAuth-Client-Attestation")
 
-    wallet_provider_metadata = iss_ec_jwt.get("metadata", {}).get(METADATA_TYPE_WALLET_PROVIDER, {})
-    sign_core_jwks = wallet_provider_metadata.get("jwks", {}).get("keys", [])
+        wallet_provider_metadata = iss_ec_jwt.get("metadata", {}).get(METADATA_TYPE_WALLET_PROVIDER, {})
+        sign_core_jwks = wallet_provider_metadata.get("jwks", {}).get("keys", [])
+    else:
+        x5c = attestation_jwt_header.get("x5c") or []
+        if not x5c:
+            raise InvalidRequestException(
+                "JWS OAuth-Client-Attestation validation failed: missing x5c"
+            )
+        sign_core_jwks = [parse_b64der(x5c[0]).public_key]
 
     #validate OAuth-Client-Attestation
     if not validate_jws(client_attestation, sign_core_jwks, signing_alg_values_supported):

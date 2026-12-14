@@ -1,5 +1,5 @@
 import logging
-from typing import Any, Dict  # Any used by _presentation_token
+from typing import Any, Dict  # Any used by _presentation_tokens
 
 from pyeudiw.credential_presentation.base_vp_parser import BaseVPParser
 from pyeudiw.duckle_ql.attribute_mapper import (
@@ -26,17 +26,17 @@ VC_SD_JWT_FORMAT = "vc+sd-jwt"
 DC_SD_JWT_FORMAT = "dc+sd-jwt"
 
 
-def _presentation_token(token_value: Any) -> str:
-    """DCQL vp_token entries may be a string or a one-element array of strings."""
-    if isinstance(token_value, list):
-        if len(token_value) != 1 or not isinstance(token_value[0], str):
-            raise InvalidVPToken(
-                "vp_token credential entry must be a string or a one-element string array"
-            )
-        return token_value[0]
-    if isinstance(token_value, str):
+def _presentation_tokens(token_value: Any) -> list[str]:
+    """DCQL vp_token entries are a non-empty array of presentation strings."""
+    if (
+        isinstance(token_value, list)
+        and token_value
+        and all(isinstance(item, str) for item in token_value)
+    ):
         return token_value
-    raise InvalidVPToken("vp_token credential entry must be a string")
+    raise InvalidVPToken(
+        "vp_token credential entry must be a non-empty array of strings"
+    )
 
 
 class DuckleHandler(BaseVPParser):
@@ -80,25 +80,25 @@ class DuckleHandler(BaseVPParser):
         all_claims = {}
         credentials = self.queries.credentials
         for cred in credentials:
-            token_str = _presentation_token(token[cred.id])
-            try:
-                if cred.format == VC_SD_JWT_FORMAT or cred.format == DC_SD_JWT_FORMAT:
-                    parser = VpVcSdJwtParserVerifier(
-                        self.trust_evaluator, self.sig_alg_supported
-                    )
-                    data = parser.parse(token_str)
-                elif cred.format == MSO_MDOC_FORMAT:
-                    parser = VpMDocCbor(self.trust_evaluator)
-                    data = flatten_namespace(parser.parse(token_str))
-                else:
-                    raise InvalidVPToken(f"Unexpected token format {cred.format}")
+            for token_str in _presentation_tokens(token[cred.id]):
+                try:
+                    if cred.format == VC_SD_JWT_FORMAT or cred.format == DC_SD_JWT_FORMAT:
+                        parser = VpVcSdJwtParserVerifier(
+                            self.trust_evaluator, self.sig_alg_supported
+                        )
+                        data = parser.parse(token_str)
+                    elif cred.format == MSO_MDOC_FORMAT:
+                        parser = VpMDocCbor(self.trust_evaluator)
+                        data = flatten_namespace(parser.parse(token_str))
+                    else:
+                        raise InvalidVPToken(f"Unexpected token format {cred.format}")
 
-                paths = paths_for_claim_sets(cred.claims, cred.claim_sets, data)
-                all_claims.update(extract_claims(data, paths))
+                    paths = paths_for_claim_sets(cred.claims, cred.claim_sets, data)
+                    all_claims.update(extract_claims(data, paths))
 
-            except Exception as e:
-                logging.exception(f"Error parsing token for credential {cred.id}")
-                raise e
+                except Exception as e:
+                    logging.exception(f"Error parsing token for credential {cred.id}")
+                    raise e
             return all_claims
 
     def validate(
@@ -132,29 +132,29 @@ class DuckleHandler(BaseVPParser):
             raise InvalidVPToken("Unexpected credential IDs in DCQL token")
 
         for cred in credentials:
-            token_str = _presentation_token(token[cred.id])
-            try:
-                if cred.format == VC_SD_JWT_FORMAT or cred.format == DC_SD_JWT_FORMAT:
-                    parser = VpVcSdJwtParserVerifier(
-                        self.trust_evaluator, self.sig_alg_supported
+            for token_str in _presentation_tokens(token[cred.id]):
+                try:
+                    if cred.format == VC_SD_JWT_FORMAT or cred.format == DC_SD_JWT_FORMAT:
+                        parser = VpVcSdJwtParserVerifier(
+                            self.trust_evaluator, self.sig_alg_supported
+                        )
+                        claims = parser.parse(token_str)
+                        if claims.get("vct") not in (cred.meta.vct_values or []): #todo move to validation
+                            raise InvalidVPToken(f"Invalid sd-jwt vct: got {claims.get('vct')} instead {cred.meta.vct_values}")
+                    elif cred.format == MSO_MDOC_FORMAT:
+                        parser = VpMDocCbor(self.trust_evaluator)
+                        claims = parser.parse(token_str)
+                        if claims.get("doctype") != cred.meta.doctype_value: #todo move to validation
+                            raise InvalidVPToken(f"Invalid mdoc doctype: got {claims.get('doctype')} instead {cred.meta.doctype_value}")
+                    else:
+                        raise InvalidVPToken(f"Unexpected token format {cred.format}")
+                    parser.validate(
+                        token_str,
+                        verifier_id,
+                        verifier_nonce,
+                        response_uri=response_uri,
+                        jwk_thumbprint=jwk_thumbprint,
                     )
-                    claims = parser.parse(token_str)
-                    if claims.get("vct") not in (cred.meta.vct_values or []): #todo move to validation
-                        raise InvalidVPToken(f"Invalid sd-jwt vct: got {claims.get('vct')} instead {cred.meta.vct_values}")
-                elif cred.format == MSO_MDOC_FORMAT:
-                    parser = VpMDocCbor(self.trust_evaluator)
-                    claims = parser.parse(token_str)
-                    if claims.get("doctype") != cred.meta.doctype_value: #todo move to validation
-                        raise InvalidVPToken(f"Invalid mdoc doctype: got {claims.get('doctype')} instead {cred.meta.doctype_value}")
-                else:
-                    raise InvalidVPToken(f"Unexpected token format {cred.format}")
-                parser.validate(
-                    token_str,
-                    verifier_id,
-                    verifier_nonce,
-                    response_uri=response_uri,
-                    jwk_thumbprint=jwk_thumbprint,
-                )
-            except Exception as e:
-                logging.exception(f"Error parsing token for credential '{cred.id}'")
-                raise e
+                except Exception as e:
+                    logging.exception(f"Error parsing token for credential '{cred.id}'")
+                    raise e

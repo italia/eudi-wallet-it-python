@@ -126,9 +126,7 @@ class CRLHelper:
                 f"Failed to fetch CRL from {self.uri}: {response[0].status_code}"
             )
 
-        self.revocation_list = CRLHelper._parse_crl(
-            response[0].text.encode("utf-8"),
-        )
+        self.revocation_list = CRLHelper._parse_crl(response[0].content)
 
     def serialize(self) -> dict[str, str]:
         """
@@ -199,7 +197,7 @@ class CRLHelper:
                 f"Failed to fetch CRL from {crl_url}: {response[0].status_code}"
             )
 
-        return CRLHelper.from_crl(response[0].text.encode("utf-8"), uri=crl_url)
+        return CRLHelper.from_crl(response[0].content, uri=crl_url)
 
     @staticmethod
     def from_certificate(cert: str | bytes) -> list["CRLHelper"]:

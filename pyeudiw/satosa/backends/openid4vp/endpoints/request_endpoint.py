@@ -26,6 +26,7 @@ from pyeudiw.satosa.backends.openid4vp.schemas.wallet_metadata import (
     WalletPostRequest,
 )
 from pyeudiw.trust.dynamic import CombinedTrustEvaluator
+from pyeudiw.trust.handler.x509 import _X509_HASH_PREFIX
 
 
 class RequestHandler(VPBaseEndpoint):
@@ -252,6 +253,15 @@ class RequestHandler(VPBaseEndpoint):
             issuer=self.client_id
         )
         _protected_jwt_headers.update(trust_params)
+
+        if (
+            self.client_id.startswith(_X509_HASH_PREFIX)
+            and "x5c" not in _protected_jwt_headers
+        ):
+            return self._handle_400(
+                context,
+                "request error: x509_hash client_id requires the x5c header",
+            )
 
         if ("x5c" in _protected_jwt_headers) or ("kid" in _protected_jwt_headers):
             # let helper decide which key best fit the given header, otherise use default hich is the first confgiured key
