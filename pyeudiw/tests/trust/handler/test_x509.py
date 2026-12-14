@@ -303,6 +303,34 @@ def test_validate_chain_without_trust_anchor():
     assert stored_last != parse_certificate(chain[-1]).thumbprint
 
 
+def test_validate_trust_material_binds_entity_id_to_leaf_san():
+    chain = gen_chain(
+        leaf_cn="example.com",
+        leaf_dns="example.com",
+        leaf_uri="https://example.com",
+        leaf_private_key=DEFAULT_X509_LEAF_PRIVATE_KEY,
+    )
+    trust_handler = _handler_for_chain(chain)
+    presented = chain[:-1]
+
+    for entity_id in (
+        "example.com",
+        "EXAMPLE.COM",
+        "https://example.com",
+        "https://example.com/issuer",
+    ):
+        valid, _updated = trust_handler.validate_trust_material(
+            presented, TrustSourceData.empty(entity_id)
+        )
+        assert valid, entity_id
+
+    valid, updated = trust_handler.validate_trust_material(
+        presented, TrustSourceData.empty("https://issuer-b.example.org")
+    )
+    assert not valid
+    assert not updated.has_trust_param("x509")
+
+
 def test_fail_if_all_chains_are_invalid():
     invalid_chain = gen_chain(
         leaf_cn="example.com", date=datetime.datetime.fromisoformat("1990-01-01")

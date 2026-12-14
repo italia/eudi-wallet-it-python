@@ -212,6 +212,20 @@ def test_validate_trust_material_accepts_configured_anchor_chain():
     assert updated.federation.jwks[0]["kid"] == leaf_cred_jwk.kid
 
 
+def test_validate_trust_material_rejects_leaf_sub_mismatch():
+    handler = _make_handler(
+        {TRUSTED_TA: [ta_jwk.serialize(private=False)]}
+    )
+    trust_source = TrustSourceData.empty("https://issuer-b.example.org")
+
+    status, updated = handler.validate_trust_material(
+        trust_chain_issuer, trust_source
+    )
+
+    assert status is False
+    assert not updated.has_trust_param("federation")
+
+
 @patch("requests.get", return_value=EntityResponseWithIntermediate())
 def test_extract_accepts_issuer_under_configured_trust_anchor(mock_get):
     handler = _make_handler(

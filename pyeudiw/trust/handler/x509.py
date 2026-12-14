@@ -15,6 +15,7 @@ from pyeudiw.x509.crl_helper import CRLHelper
 from pyeudiw.x509.exceptions import CRLParseError, CRLReadError
 from pyeudiw.x509.verify import (
     PEM_cert_to_B64DER_cert,
+    certificate_binds_entity_id,
     get_certificate_type,
     get_expiry_date_from_x5c,
     get_x509_info,
@@ -419,6 +420,13 @@ class X509Handler(TrustHandlerInterface):
         valid = self._verify_chain(chain, crls)
 
         if not valid:
+            return False, trust_source
+
+        if not certificate_binds_entity_id(chain[0], trust_source.entity_id):
+            logger.error(
+                "x509 leaf certificate does not bind entity_id %s",
+                trust_source.entity_id,
+            )
             return False, trust_source
 
         exp = get_expiry_date_from_x5c(chain)

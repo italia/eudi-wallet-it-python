@@ -7,6 +7,7 @@ from cryptography import x509
 
 from pyeudiw.x509.chain_builder import ChainBuilder
 from pyeudiw.x509.verify import (
+    certificate_binds_entity_id,
     get_issuer_from_x5c,
     get_trust_anchor_from_x5c,
     is_der_format,
@@ -188,6 +189,20 @@ def test_chain_issuer():
 
     assert issuer == "leaf.example.it"
     assert trust_anchor == "ca.example.com"
+
+
+def test_certificate_binds_entity_id():
+    leaf = gen_chain()[0]
+
+    assert certificate_binds_entity_id(leaf, "leaf.example.it")
+    assert certificate_binds_entity_id(leaf, "LEAF.EXAMPLE.IT")
+    assert certificate_binds_entity_id(leaf, "https://leaf.example.it")
+    assert certificate_binds_entity_id(
+        leaf, "https://leaf.example.it/openid4vp"
+    )
+    assert not certificate_binds_entity_id(leaf, "https://issuer-b.example.org")
+    assert not certificate_binds_entity_id(leaf, "http://leaf.example.it")
+    assert not certificate_binds_entity_id(leaf, "")
 
 
 def test_invalid_len():
