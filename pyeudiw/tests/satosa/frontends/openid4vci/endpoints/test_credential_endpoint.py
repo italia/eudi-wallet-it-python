@@ -19,6 +19,7 @@ from pyeudiw.satosa.utils.validation import (
 )
 from pyeudiw.satosa.frontends.openid4vci.endpoints.credential_endpoint import (
     CredentialHandler,
+    _wallet_provider_attestation_keys,
 )
 from pyeudiw.satosa.frontends.openid4vci.models.auhtorization_detail import (
     OPEN_ID_CREDENTIAL_TYPE,
@@ -27,6 +28,8 @@ from pyeudiw.satosa.frontends.openid4vci.models.credential_endpoint_request impo
     JWT_PROOF_TYP,
 )
 from pyeudiw.storage.credential_entity import CredentialEntity
+from pyeudiw.trust.exceptions import NoCriptographicMaterial
+from pyeudiw.trust.model.trust_source import TrustEvaluationType
 from pyeudiw.storage.user_entity import UserEntity
 from pyeudiw.tests.satosa.frontends.openid4vci.endpoints.endpoints_test import (
     assert_invalid_request_application_json,
@@ -765,7 +768,7 @@ def side_effect_credential_entity(user_id) -> CredentialEntity:
     pytest.fail(f"Unexpected user_id value: {user_id}")
 
 
-def _build_proof_with_key_attestation():
+def _build_proof_with_key_attestation(x5c: list[str] | None = None):
     """Build a real proof JWT carrying a key_attestation (WUA) in its header.
 
     Returns a tuple ``(proof_jwt, holder_thumbprint, wallet_provider_pub_jwk)``.
@@ -777,13 +780,13 @@ def _build_proof_with_key_attestation():
     wp_key = new_ec_key(crv="P-256", use="sig", kid="wp", alg="ES256")
     wp_pub = wp_key.serialize(private=False)
 
+    wua_header = {"alg": "ES256", "typ": "key-attestation+jwt", "kid": wp_key.kid}
+    if x5c is not None:
+        wua_header["x5c"] = x5c
     wua = JWS(
         json.dumps({"iss": "https://wp.example.org", "attested_keys": [holder_pub]}),
         alg="ES256",
-    ).sign_compact(
-        [wp_key],
-        protected={"alg": "ES256", "typ": "key-attestation+jwt", "kid": wp_key.kid},
-    )
+    ).sign_compact([wp_key], protected=wua_header)
 
     proof_header = {
         "alg": "ES256",
@@ -822,10 +825,23 @@ def test_request_without_open_id_credential_for_sd_jwt(credential_handler, dpop_
         "expires_in": 1_000_000,
     }
     credential_handler.db_engine.write.return_value = 1
-    credential_handler._trust_evaluator.get_public_keys.return_value = [wp_pub]
 
-    with patch.object(
-        CredentialHandler, "build_credential", return_value=["fake-credential"]
+    class _FederationHandler:
+        authority_hints = ["http://trust-anchor.example.org:5002"]
+        httpc_params = {"connection": {"ssl": False}}
+
+    credential_handler._trust_evaluator.handlers = [_FederationHandler()]
+
+    with (
+        patch.object(
+            CredentialHandler, "build_credential", return_value=["fake-credential"]
+        ),
+        patch(
+            "pyeudiw.satosa.frontends.openid4vci.endpoints.credential_endpoint.validate_subject_trust_chain",
+            return_value={
+                "metadata": {"wallet_solution": {"jwks": {"keys": [wp_pub]}}}
+            },
+        ),
     ):
         result = credential_handler.endpoint(dpop_context)
 
@@ -834,6 +850,115 @@ def test_request_without_open_id_credential_for_sd_jwt(credential_handler, dpop_
     assert response["credentials"] is not None
     assert isinstance(response["credentials"], list)
     assert len(response["credentials"]) == 1
+
+
+class _AcceptingX509Handler:
+    def __init__(self, public_jwk: dict):
+        self.name = "X509Handler"
+        self._public_jwk = public_jwk
+
+    def get_handled_trust_material_name(self) -> str:
+        return "x5c"
+
+    def validate_trust_material(self, chain, trust_source):
+        trust_source.add_trust_param(
+            "x509",
+            TrustEvaluationType(
+                attribute_name="x5c",
+                expiration_date=9999999999,
+                jwks=[self._public_jwk],
+                trust_handler_name=self.name,
+                x5c=chain,
+            ),
+        )
+        return True, trust_source
+
+
+class _RejectingX509Handler:
+    name = "X509Handler"
+
+    def get_handled_trust_material_name(self) -> str:
+        return "x5c"
+
+    def validate_trust_material(self, chain, trust_source):
+        return False, trust_source
+
+
+def test_wallet_provider_keys_from_x5c_without_federation():
+    wp_pub = new_ec_key(crv="P-256", use="sig", kid="wp", alg="ES256").serialize(
+        private=False
+    )
+    evaluator = MagicMock()
+    evaluator.handlers = [_AcceptingX509Handler(wp_pub)]
+
+    keys = _wallet_provider_attestation_keys(
+        "https://wp.example.org", evaluator, x5c=["leaf-cert"]
+    )
+
+    assert keys[0]["kid"] == wp_pub["kid"]
+
+
+def test_wallet_provider_keys_use_federation_when_x5c_is_untrusted():
+    wp_pub = new_ec_key(crv="P-256", use="sig", kid="wp", alg="ES256").serialize(
+        private=False
+    )
+
+    class _FederationHandler:
+        authority_hints = ["http://trust-anchor.example.org:5002"]
+        httpc_params = {"connection": {"ssl": False}}
+
+    evaluator = MagicMock()
+    evaluator.handlers = [_RejectingX509Handler(), _FederationHandler()]
+
+    with patch(
+        "pyeudiw.satosa.frontends.openid4vci.endpoints.credential_endpoint.validate_subject_trust_chain",
+        return_value={"metadata": {"wallet_solution": {"jwks": {"keys": [wp_pub]}}}},
+    ):
+        keys = _wallet_provider_attestation_keys(
+            "https://wp.example.org", evaluator, x5c=["untrusted-cert"]
+        )
+
+    assert keys[0]["kid"] == wp_pub["kid"]
+
+
+def test_wallet_provider_keys_missing_when_neither_framework_resolves():
+    evaluator = MagicMock()
+    evaluator.handlers = [_RejectingX509Handler()]
+
+    with pytest.raises(NoCriptographicMaterial):
+        _wallet_provider_attestation_keys(
+            "https://wp.example.org", evaluator, x5c=["untrusted-cert"]
+        )
+
+
+def test_request_accepts_key_attestation_by_x5c(credential_handler, dpop_context):
+    proof_jwt, holder_thumb, wp_pub = _build_proof_with_key_attestation(
+        x5c=["leaf-cert"]
+    )
+
+    dpop_context.request = {
+        "credential_configuration_id": "dc_sd_jwt_mDL",
+        "proofs": {"jwt": [proof_jwt]},
+    }
+
+    entity = deepcopy(get_mocked_openid4vpi_entity())
+    entity["client_id"] = holder_thumb
+    entity["c_nonce"] = "random-nonce-abc123"
+
+    credential_handler.db_engine.search_session_by_field.return_value = entity
+    credential_handler.db_engine.get.return_value = {
+        "created_at": int(time.time() * 1000),
+        "expires_in": 1_000_000,
+    }
+    credential_handler.db_engine.write.return_value = 1
+    credential_handler._trust_evaluator.handlers = [_AcceptingX509Handler(wp_pub)]
+
+    with patch.object(
+        CredentialHandler, "build_credential", return_value=["fake-credential"]
+    ):
+        result = credential_handler.endpoint(dpop_context)
+
+    assert result.status == "200 OK"
 
 
 # TODO: fix me

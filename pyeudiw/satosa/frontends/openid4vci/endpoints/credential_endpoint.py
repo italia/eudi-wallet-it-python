@@ -36,13 +36,84 @@ from pyeudiw.satosa.frontends.openid4vci.storage.entity import AuthorizationSess
 from pyeudiw.satosa.frontends.openid4vci.tools.exceptions import (
     MissingProofJWTException,
 )
+from pyeudiw.satosa.utils.validation import (
+    METADATA_TYPE_WALLET_PROVIDER,
+    validate_subject_trust_chain,
+)
 from pyeudiw.trust.exceptions import NoCriptographicMaterial
+from pyeudiw.trust.model.trust_source import TrustSourceData
 
 logger = logging.getLogger(__name__)
 
 
 def _jwk_thumbprint(jwk_dict: dict) -> str:
     return key_from_jwk_dict(jwk_dict).thumbprint("SHA-256")
+
+
+def _wallet_provider_x5c_keys(
+    issuer: str, x5c: list, trust_evaluator
+) -> list[dict]:
+    """Return leaf keys when the key attestation x5c chains to a configured CA."""
+    handlers = getattr(trust_evaluator, "handlers", None) or []
+    for handler in handlers:
+        material_name = getattr(handler, "get_handled_trust_material_name", None)
+        if not callable(material_name) or material_name() != "x5c":
+            continue
+        trust_source = TrustSourceData.empty(issuer)
+        try:
+            status, trust_source = handler.validate_trust_material(x5c, trust_source)
+        except Exception as exc:
+            logger.debug(
+                "key_attestation x5c validation failed for %s: %s", issuer, exc
+            )
+            continue
+        if not status:
+            continue
+        evaluation = trust_source.get_trust_evaluation_type_by_handler_name(
+            handler.name
+        )
+        if evaluation and evaluation.jwks:
+            return list(evaluation.jwks)
+    return []
+
+
+def _wallet_provider_federation_keys(issuer: str, trust_evaluator) -> list[dict]:
+    """Return wallet_solution keys after a valid federation trust chain."""
+    handlers = getattr(trust_evaluator, "handlers", None) or []
+    for handler in handlers:
+        authority_hints = getattr(handler, "authority_hints", None)
+        httpc_params = getattr(handler, "httpc_params", None)
+        if not isinstance(authority_hints, list) or not authority_hints:
+            continue
+        if not isinstance(httpc_params, dict):
+            continue
+        entity = validate_subject_trust_chain(issuer, authority_hints, httpc_params)
+        metadata = (entity or {}).get("metadata") or {}
+        provider = metadata.get(METADATA_TYPE_WALLET_PROVIDER) or {}
+        keys = (provider.get("jwks") or {}).get("keys") or []
+        if keys:
+            return keys
+    return []
+
+
+def _wallet_provider_attestation_keys(
+    issuer: str, trust_evaluator, x5c: list | None = None
+) -> list[dict]:
+    """Return the Wallet Provider keys that sign a key attestation.
+
+    A certificate chain in the ``x5c`` header is sufficient when it validates
+    against a configured CA. Otherwise the keys are the ``wallet_solution``
+    keys of the provider entity configuration.
+    """
+    if x5c:
+        if keys := _wallet_provider_x5c_keys(issuer, x5c, trust_evaluator):
+            return keys
+        logger.debug(
+            "key_attestation x5c for %s is not a chain to a configured CA", issuer
+        )
+    if keys := _wallet_provider_federation_keys(issuer, trust_evaluator):
+        return keys
+    raise NoCriptographicMaterial(f"no wallet provider attestation keys for {issuer}")
 
 
 def _verify_key_attestation(
@@ -61,6 +132,7 @@ def _verify_key_attestation(
     if not wua_jwt:
         return
     try:
+        wua_header = decode_jwt_header(wua_jwt)
         wua_payload_unverified = decode_jwt_payload(wua_jwt)
         wua_iss = wua_payload_unverified.get("iss")
     except Exception:
@@ -70,8 +142,14 @@ def _verify_key_attestation(
     if not wua_iss:
         raise InvalidRequestException("key_attestation missing iss")
 
+    x5c = wua_header.get("x5c")
+    if not isinstance(x5c, list):
+        x5c = None
+
     try:
-        wp_keys = trust_evaluator.get_public_keys(wua_iss)
+        wp_keys = _wallet_provider_attestation_keys(
+            wua_iss, trust_evaluator, x5c=x5c
+        )
     except NoCriptographicMaterial:
         raise InvalidRequestException(
             "cannot resolve Wallet Provider keys for key_attestation"
