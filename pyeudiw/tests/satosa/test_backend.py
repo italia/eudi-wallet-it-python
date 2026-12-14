@@ -30,6 +30,7 @@ from pyeudiw.storage.db_engine import DBEngine, TrustType
 from pyeudiw.tests.federation.base import (
     EXP,
     NOW,
+    leaf_cred,
     leaf_cred_jwk,
     leaf_wallet_jwk,
     ta_jwk,
@@ -202,16 +203,17 @@ class TestOpenID4VPBackend:
 
     def _generate_payload(self, issuer_jwk, holder_jwk, nonce, state, aud, x509=False):
         settings = CREDENTIAL_ISSUER_CONF
-        settings["issuer"] = CREDENTIAL_ISSUER_ENTITY_ID
         settings["default_exp"] = CONFIG["jwt"]["default_exp"]
 
         sd_specification = yaml_load_specification(settings["sd_specification"])
 
         if x509:
+            settings["issuer"] = "https://example.com"
             additional_headers = {
                 "x5c": [PEM_cert_to_B64DER_cert(pem) for pem in self.chain]
             }
         else:
+            settings["issuer"] = leaf_cred["sub"]
             additional_headers = {"trust_chain": trust_chain_issuer}
 
         issued_jwt = issue_sd_jwt(
