@@ -1,6 +1,7 @@
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
-from jinja2 import Environment, FileSystemLoader, select_autoescape
+from jinja2 import Environment, FileSystemLoader, TemplateNotFound, select_autoescape
+from jinja2 import Template
 
 
 class Jinja2TemplateHandler:
@@ -33,6 +34,12 @@ class Jinja2TemplateHandler:
         )
 
         self.qrcode_page = self.loader.get_template(config["qrcode_template"])
+        self.href_page: Optional[Template] = None
+        href_template = config.get("href_template", "href.html")
+        try:
+            self.href_page = self.loader.get_template(href_template)
+        except TemplateNotFound:
+            self.href_page = None
         self.authorization_error_response_page = self.loader.get_template(
             config["authorization_error_template"]
         )

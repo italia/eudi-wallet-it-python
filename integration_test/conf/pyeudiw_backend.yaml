@@ -7,6 +7,7 @@ config:
     static_storage_url: !ENV SATOSA_BASE_STATIC
     template_folder: "templates" # project root
     qrcode_template: "qr_code.html"
+    href_template: "href.html"
     authorization_error_template: "authorization_error.html"
   
   endpoints:

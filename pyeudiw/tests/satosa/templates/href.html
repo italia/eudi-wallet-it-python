@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+
+
+{% block body %}
+
+<h1>Apri la Wallet Instance</h1>
+
+<p>
+  <a id="wallet-href" href="{{ response_url }}">Continua con IT-Wallet</a>
+</p>
+
+<div id="state" value="{{ state }}"></div>
+<div id="status-endpoint" value="{{ status_endpoint }}"></div>
+
+{% endblock body %}

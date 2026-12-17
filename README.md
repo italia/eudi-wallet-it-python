@@ -156,7 +156,8 @@ Compliance checklist against the [Italian Wallet implementation profile](https:/
 | Feature | Status | Notes |
 |---------|--------|-------|
 | DCQL (Duckle) query language | 🟢 | |
-| Same Device flow | 🟢 | |
+| Same Device flow | 🟢 | Session-bound `redirect_uri` after `direct_post` |
+| Same-Device Cross User-Agent flow | 🟢 | Same device, distinct UA; href + status, no Wallet `redirect_uri` |
 | Cross Device flow (QR code) | 🟢 | |
 | Request Object by reference (`request_uri`) | 🟢 | |
 | Request URI method GET | 🟢 | |

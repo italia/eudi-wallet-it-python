@@ -42,7 +42,9 @@ def same_device():
 
     auth_req_url = create_saml_auth_request()
     headers_mobile = {
-        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 9_1 like Mac OS X) AppleWebKit/601.1.46 (KHTML, like Gecko) Version/9.0 Mobile/13B137 Safari/601.1"
+        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 9_1 like Mac OS X) AppleWebKit/601.1.46 (KHTML, like Gecko) Version/9.0 Mobile/13B137 Safari/601.1",
+        "Sec-Fetch-Site": "cross-site",
+        "Referer": "https://eudi-wallet.example.org/",
     }
     request_uri = ""
     authn_response = None
