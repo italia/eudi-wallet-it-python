@@ -177,7 +177,11 @@ class PreRequestHandler(VPBaseEndpoint):
 
         if flow_typ == RemoteFlowType.SAME_DEVICE:
             return self._same_device_http_response(response_url)
-        elif flow_typ == RemoteFlowType.CROSS_DEVICE:
+        if flow_typ == RemoteFlowType.SAME_DEVICE_CROSS_USER_AGENT:
+            return self._same_device_cross_user_agent_http_response(
+                response_url, state
+            )
+        if flow_typ == RemoteFlowType.CROSS_DEVICE:
             return self._cross_device_http_response(response_url, state)
 
         return self._handle_400(
@@ -187,7 +191,28 @@ class PreRequestHandler(VPBaseEndpoint):
 
     @staticmethod
     def _same_device_http_response(response_url: str) -> Response:
+        # Session-bound single UA (e.g. SPA wallet / issuance-style return path).
         return Redirect(response_url)
+
+    def _same_device_cross_user_agent_http_response(
+        self, response_url: str, state: str
+    ) -> Response:
+        context = {
+            "response_url": response_url,
+            "state": state,
+            "status_endpoint": self.absolute_status_url,
+        }
+        if self.template.href_page is not None:
+            result = self.template.href_page.render(context)
+        else:
+            result = (
+                "<!DOCTYPE html><html><body>"
+                f'<a href="{response_url}">Continue with IT-Wallet</a>'
+                f'<div id="state" value="{state}"></div>'
+                f'<div id="status-endpoint" value="{self.absolute_status_url}"></div>'
+                "</body></html>"
+            )
+        return Response(result, content="text/html; charset=utf8", status="200")
 
     def _cross_device_http_response(self, response_url: str, state: str) -> Response:
         result = self.template.qrcode_page.render(

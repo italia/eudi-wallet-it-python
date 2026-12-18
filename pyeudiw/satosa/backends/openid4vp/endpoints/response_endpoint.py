@@ -185,13 +185,12 @@ class ResponseHandler(VPBaseEndpoint):
         except Exception as e500:
             return self._handle_500(context, "internal server error", e500)
 
-        if flow_type == RemoteFlowType.SAME_DEVICE:
+        if flow_type.returns_redirect_uri_to_wallet():
             cb_redirect_uri = (
                 f"{self.registered_get_response_endpoint}?response_code={response_code}"
             )
             return JsonResponse({"redirect_uri": cb_redirect_uri}, status="200")
-        else:
-            return JsonResponse({}, status="200")
+        return JsonResponse({}, status="200")
 
     def endpoint(self, context: Context) -> Redirect | JsonResponse:
         self._log_function_debug("response_endpoint", context)
@@ -342,13 +341,12 @@ class ResponseHandler(VPBaseEndpoint):
                 context, "flow error: unable to identify flow from stored session", e500
             )
 
-        if flow_type == RemoteFlowType.SAME_DEVICE:
+        if flow_type.returns_redirect_uri_to_wallet():
             cb_redirect_uri = (
                 f"{self.registered_get_response_endpoint}?response_code={response_code}"
             )
             return JsonResponse({"redirect_uri": cb_redirect_uri}, status="200")
-        else:
-            return JsonResponse({}, status="200")
+        return JsonResponse({}, status="200")
 
     def _translate_response(
         self, response: dict, issuer: str, context: Context
