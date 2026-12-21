@@ -271,17 +271,26 @@ class FederationHandler(TrustHandlerInterface, BaseLogger):
             jwks = self.trust_anchors[trust_anchor_eid]
         else:
             try:
-                trust_anchor = get_entity_configurations(
+                ta_ec = get_entity_configurations(
                     trust_anchor_eid, self.httpc_params, False
-                )
-                decoded_ec = decode_jwt_payload(
-                    trust_anchor["federation"]["entity_configuration"]
-                )
-                jwks = decoded_ec.get("jwks", {}).get("keys", [])
+                )[0]
+                if isinstance(ta_ec, bytes):
+                    ta_ec = ta_ec.decode("utf-8")
+                decoded_ec = decode_jwt_payload(ta_ec)
             except Exception as e:
                 raise UnknownTrustAnchor(
                     f"Cannot fetch Trust Anchor '{trust_anchor_eid}' entity configuration: {e}"
                 ) from e
+
+            if (
+                decoded_ec.get("iss") != trust_anchor_eid
+                or decoded_ec.get("sub") != trust_anchor_eid
+            ):
+                raise UnknownTrustAnchor(
+                    f"Trust Anchor '{trust_anchor_eid}' entity configuration "
+                    "has unexpected iss/sub"
+                )
+            jwks = (decoded_ec.get("jwks") or {}).get("keys") or []
 
         if not jwks:
             raise MissingProtocolSpecificJwks(
