@@ -264,3 +264,41 @@ def test_extract_does_not_store_keys_when_builder_chain_fails_validation():
         )
 
     assert not result.has_trust_param("federation")
+
+
+def test_validate_trust_material_fetches_keys_of_trust_anchor_without_jwks():
+    """A trust anchor configured with no keys is resolved from its entity configuration."""
+    handler = _make_handler({TRUSTED_TA: []})
+    trust_source = TrustSourceData.empty(leaf_cred["sub"])
+
+    with patch("requests.get", return_value=_response(ta_ec_signed)) as mock_get:
+        status, updated = handler.validate_trust_material(
+            trust_chain_issuer, trust_source
+        )
+
+    assert mock_get.call_args.args[0] == (
+        f"{TRUSTED_TA}/.well-known/openid-federation"
+    )
+    assert status is True
+    assert updated.federation.jwks[0]["kid"] == leaf_cred_jwk.kid
+
+
+def test_validate_trust_material_rejects_trust_anchor_ec_with_other_subject():
+    """The fetched entity configuration must be the trust anchor's own one."""
+    other_key = new_ec_key("P-256", alg="ES256")
+    other_ec = _sign(
+        {
+            "iss": FAKE_TA,
+            "sub": FAKE_TA,
+            "iat": NOW,
+            "exp": EXP,
+            "jwks": {"keys": [other_key.serialize(private=False)]},
+        },
+        other_key,
+    )
+    handler = _make_handler({TRUSTED_TA: []})
+    trust_source = TrustSourceData.empty(leaf_cred["sub"])
+
+    with patch("requests.get", return_value=_response(other_ec)):
+        with pytest.raises(UnknownTrustAnchor, match="unexpected iss/sub"):
+            handler.validate_trust_material(trust_chain_issuer, trust_source)
