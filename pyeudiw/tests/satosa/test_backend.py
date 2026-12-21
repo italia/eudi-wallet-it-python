@@ -367,6 +367,46 @@ class TestOpenID4VPBackend:
         state_div = soup.find("div", {"id": "state"})
         assert state_div
         assert state_div["value"]
+        document = self.backend.db_engine.get_by_state(state_div["value"])
+        assert document.get("request_id")
+
+        request_endpoint = self.backend.endpoints.get("request")
+        assert request_endpoint is not None, "Request endpoint not found"
+
+        context.request_method = "GET"
+        context.qs_params = {}
+        missing = request_endpoint(context)
+        assert missing.status == "400"
+
+        context.qs_params = {"request_uri_id": document["request_id"]}
+        first = request_endpoint(context)
+        assert first.status == "200"
+        second = request_endpoint(context)
+        assert second.status == "400"
+
+        pre_request = self.backend.endpoints.get("pre_request")
+        post_page = pre_request(context)
+        post_soup = BeautifulSoup(post_page.message, "html.parser")
+        post_state = post_soup.find("div", {"id": "state"})["value"]
+        post_document = self.backend.db_engine.get_by_state(post_state)
+
+        context.state = State()
+        context.request_method = "POST"
+        context.qs_params = {"request_uri_id": post_document["request_id"]}
+        context.request = {
+            "wallet_metadata": {
+                "alg_values_supported": ["ES256"],
+                "vp_formats_supported": {
+                    "dc+sd-jwt": {
+                        "sd-jwt_alg_values": ["ES256"],
+                        "kb-jwt_alg_values": ["ES256"],
+                    }
+                },
+            },
+            "wallet_nonce": "qPmxiNFCR3QTm19POc8u",
+        }
+        post_resp = request_endpoint(context)
+        assert post_resp.status == "200"
 
     # TODO: Check the test and restore it
     @pytest.mark.skip(reason="Test temporarily disabled; verification and analysis required")
@@ -945,7 +985,7 @@ class TestOpenID4VPBackend:
     def test_request_endpoint_no_id(self, context):
         context.qs_params = {}
         context.request_method = "GET"
-        context.qs_params = {"id": str(uuid.uuid4())}
+        context.qs_params = {"request_uri_id": str(uuid.uuid4())}
         request_uri = CONFIG["metadata"]["request_uris"][0]
         context.request_uri = request_uri
 
@@ -967,10 +1007,10 @@ class TestOpenID4VPBackend:
         assert msg["error"] == "invalid_client"
         assert (
             msg["error_description"]
-            == "session error: cannot find the session associated to the state"
+            == "session error: cannot find the session associated to the request_uri_id"
         )
 
-        context.qs_params = {"id": None}
+        context.qs_params = {"request_uri_id": None}
         req_resp = request_endpoint(context)
 
         assert req_resp.status == "400"
@@ -980,7 +1020,7 @@ class TestOpenID4VPBackend:
         assert msg["error"] == "invalid_request"
         assert (
             msg["error_description"]
-            == "request error: missing or invalid parameter [id]"
+            == "request error: missing or invalid parameter [request_uri_id]"
         )
 
         context.qs_params = {}
@@ -993,7 +1033,7 @@ class TestOpenID4VPBackend:
         assert msg["error"] == "invalid_request"
         assert (
             msg["error_description"]
-            == "request error: missing or invalid parameter [id]"
+            == "request error: missing or invalid parameter [request_uri_id]"
         )
 
     # TODO: Check the test and restore it
@@ -1010,6 +1050,7 @@ class TestOpenID4VPBackend:
 
         pre_request_endpoint = pre_request_endpoint(context)
         state = urllib.parse.unquote(pre_request_endpoint.message).split("=")[-1]
+        request_id = self.backend.db_engine.get_by_state(state)["request_id"]
 
         jwshelper = JWSHelper(PRIVATE_JWK)
 
@@ -1033,7 +1074,7 @@ class TestOpenID4VPBackend:
             HTTP_AUTHORIZATION=f"DPoP {dpop_wia}", HTTP_DPOP=dpop_proof
         )
 
-        context.qs_params = {"id": state}
+        context.qs_params = {"request_uri_id": state}
 
         # put a trust attestation related itself into the storage
         # this then is used as trust_chain header parameter in the signed
@@ -1076,7 +1117,7 @@ class TestOpenID4VPBackend:
         assert state_endpoint_response.message
 
         context.request_method = "GET"
-        context.qs_params = {"id": state}
+        context.qs_params = {"request_uri_id": request_id}
         request_uri = CONFIG["metadata"]["request_uris"][0]
         context.request_uri = request_uri
 
@@ -1158,6 +1199,7 @@ class TestOpenID4VPBackend:
 
         resp = pre_request_endpoint(context)
         state = urllib.parse.unquote(resp.message).split("=")[-1]
+        request_id = self.backend.db_engine.get_by_state(state)["request_id"]
 
         jwshelper = JWSHelper(PRIVATE_JWK)
 
@@ -1181,7 +1223,7 @@ class TestOpenID4VPBackend:
             HTTP_AUTHORIZATION=f"DPoP {dpop_wia}", HTTP_DPOP=dpop_proof
         )
 
-        context.qs_params = {"id": state}
+        context.qs_params = {"request_uri_id": request_id}
 
         # put a trust attestation related itself into the storage
         # this then is used as trust_chain header parameter in the signed
@@ -1332,10 +1374,10 @@ class TestOpenID4VPBackend:
 
         resp = pre_request_endpoint(context)
         state = urllib.parse.unquote(resp.message).split("=")[-1]
+        request_id = self.backend.db_engine.get_by_state(state)["request_id"]
 
-        context.qs_params = {"id": state}
+        context.qs_params = {"request_uri_id": request_id}
         context.request_method = "GET"
-        context.qs_params = {"id": state}
         request_uri = CONFIG["metadata"]["request_uris"][0]
         context.request_uri = request_uri
 
