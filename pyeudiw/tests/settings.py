@@ -121,6 +121,7 @@ CONFIG = {
         "static_storage_url": BASE_URL,
         "template_folder": f"{pathlib.Path().absolute().__str__()}/pyeudiw/tests/satosa/templates",
         "qrcode_template": "qrcode.html",
+        "href_template": "href.html",
         "authorization_error_template": "authorization_error.html",
     },
     "endpoints": {
@@ -413,6 +414,8 @@ CONFIG_DIRECT_TRUST = {
         "static_storage_url": BASE_URL,
         "template_folder": f"{pathlib.Path().absolute().__str__()}/pyeudiw/tests/satosa/templates",
         "qrcode_template": "qrcode.html",
+        "href_template": "href.html",
+        "authorization_error_template": "authorization_error.html",
     },
     "endpoints": {
         "entity_configuration": "/.well-known/openid-federation",

@@ -90,68 +90,31 @@ class RequestHandler(VPBaseEndpoint):
     def endpoint(self, context: Context) -> Response:
         self._log_function_debug("request_endpoint", context)
 
-        if context.request_method == "GET":
-            try:
-                if not context.qs_params or "state" not in context.qs_params:
-                    raise ValueError("state is missing")
-                state = context.qs_params["state"]
+        try:
+            if not context.qs_params or not context.qs_params.get("request_uri_id"):
+                raise ValueError("request_uri_id is missing")
+            request_id = context.qs_params["request_uri_id"]
+        except Exception as e400:
+            return self._handle_400(
+                context, "request error: missing or invalid parameter [request_uri_id]", e400
+            )
 
-                if not state:
-                    raise ValueError("state is missing")
-            except Exception as e400:
-                return self._handle_400(
-                    context, "request error: missing or invalid parameter [id]", e400
-                )
-
-            try:
-                document = self.db_engine.get_by_state(state)
-                if not document:
-                    raise ValueError("session not found")
-            except ValueError as e401:
-                return self._handle_401(
-                    context,
-                    "session error: cannot find the session associated to the state",
-                    e401,
-                )
-            except Exception as e500:
-                return self._handle_500(
-                    context,
-                    "session error: cannot retrieve the session",
-                    e500,
-                )
-
-        else:
-            try:
-                if not context.state or "SESSION_ID" not in context.state:
-                    raise ValueError("session_id is missing")
-
-                session_id = context.state["SESSION_ID"]
-
-                if not session_id:
-                    raise ValueError("session_id is missing")
-            except Exception as e400:
-                return self._handle_400(
-                    context,
-                    "request error: missing or invalid parameter [SESSION_ID]",
-                    e400,
-                )
-
-            try:
-                document = self.db_engine.get_latest_by_session_id(session_id)
-                if not document:
-                    raise ValueError("session not found")
-            except ValueError as e401:
-                return self._handle_401(
-                    context,
-                    "session error: cannot find the session associated to the session_id",
-                    e401,
-                )
-            except Exception as e500:
-                return self._handle_500(
-                    context,
-                    "session error: cannot retrieve the session",
-                    e500,
-                )
+        try:
+            document = self.db_engine.get_by_request_id(request_id)
+            if not document:
+                raise ValueError("session not found")
+        except ValueError as e401:
+            return self._handle_401(
+                context,
+                "session error: cannot find the session associated to the request_uri_id",
+                e401,
+            )
+        except Exception as e500:
+            return self._handle_500(
+                context,
+                "session error: cannot retrieve the session",
+                e500,
+            )
 
         if document.get("request_object_issued"):
             return self._handle_400(

@@ -132,6 +132,15 @@ class MongoStorage(BaseStorage):
 
         return document
 
+    def get_by_request_id(self, request_id: str) -> Union[dict, None]:
+        self._connect()
+        document = self.sessions.find_one({"request_id": request_id})
+
+        if document is None:
+            raise ValueError(f"Document with request id {request_id} not found.")
+
+        return document
+
     def get_by_response_encryption_kid(self, kid: str) -> Union[dict, None]:
         self._connect()
         return self.sessions.find_one({"response_encryption_kid": kid})

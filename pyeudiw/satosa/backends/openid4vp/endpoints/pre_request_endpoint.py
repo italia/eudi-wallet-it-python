@@ -1,6 +1,7 @@
 import base64
 import io
 from typing import Callable
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from uuid import uuid4
 
 import pyqrcode
@@ -18,6 +19,15 @@ from pyeudiw.satosa.backends.openid4vp.schemas.flow import RemoteFlowType
 from pyeudiw.satosa.backends.openid4vp.utils import detect_flow_typ
 from pyeudiw.satosa.utils.html_template import Jinja2TemplateHandler
 from pyeudiw.trust.dynamic import CombinedTrustEvaluator
+
+
+def _request_uri_with_id(base_url: str, request_id: str) -> str:
+    parts = urlsplit(base_url)
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    query["request_uri_id"] = request_id
+    return urlunsplit(
+        (parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment)
+    )
 
 
 def _qr_svg_base64(text: str, color: str) -> str:
@@ -111,6 +121,7 @@ class PreRequestHandler(VPBaseEndpoint):
 
         session_id = context.state["SESSION_ID"]
         state = str(uuid4())
+        request_id = str(uuid4())
 
         if not context.target_frontend:
             _msg = "Preventing session creation: context is not linked to any previous authn session."
@@ -129,6 +140,9 @@ class PreRequestHandler(VPBaseEndpoint):
         try:
             vp_document_id = self.db_engine.init_session(
                 state=state, session_id=session_id, remote_flow_typ=flow_typ.value
+            )
+            self.db_engine.set_session_fields(
+                vp_document_id, {"request_id": request_id}
             )
             pending_vci = self.db_engine.get_pending_openid4vci_by_session_id(session_id)
             if pending_vci and pending_vci.get("document_id"):
@@ -166,8 +180,7 @@ class PreRequestHandler(VPBaseEndpoint):
 
         payload = {
             "client_id": client_id,
-            "request_uri": self.absolute_request_url,
-            "state": state,
+            "request_uri": _request_uri_with_id(self.absolute_request_url, request_id),
             "request_uri_method": "get",
         }
 
@@ -177,7 +190,11 @@ class PreRequestHandler(VPBaseEndpoint):
 
         if flow_typ == RemoteFlowType.SAME_DEVICE:
             return self._same_device_http_response(response_url)
-        elif flow_typ == RemoteFlowType.CROSS_DEVICE:
+        if flow_typ == RemoteFlowType.SAME_DEVICE_CROSS_USER_AGENT:
+            return self._same_device_cross_user_agent_http_response(
+                response_url, state
+            )
+        if flow_typ == RemoteFlowType.CROSS_DEVICE:
             return self._cross_device_http_response(response_url, state)
 
         return self._handle_400(
@@ -187,7 +204,28 @@ class PreRequestHandler(VPBaseEndpoint):
 
     @staticmethod
     def _same_device_http_response(response_url: str) -> Response:
+        # Session-bound single UA (e.g. SPA wallet / issuance-style return path).
         return Redirect(response_url)
+
+    def _same_device_cross_user_agent_http_response(
+        self, response_url: str, state: str
+    ) -> Response:
+        context = {
+            "response_url": response_url,
+            "state": state,
+            "status_endpoint": self.absolute_status_url,
+        }
+        if self.template.href_page is not None:
+            result = self.template.href_page.render(context)
+        else:
+            result = (
+                "<!DOCTYPE html><html><body>"
+                f'<a href="{response_url}">Continue with IT-Wallet</a>'
+                f'<div id="state" value="{state}"></div>'
+                f'<div id="status-endpoint" value="{self.absolute_status_url}"></div>'
+                "</body></html>"
+            )
+        return Response(result, content="text/html; charset=utf8", status="200")
 
     def _cross_device_http_response(self, response_url: str, state: str) -> Response:
         result = self.template.qrcode_page.render(

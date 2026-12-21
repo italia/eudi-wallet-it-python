@@ -37,8 +37,11 @@ def _extract_request_uri(e: Exception) -> str:
 http_user_agent = requests.Session()
 
 auth_req_url = create_saml_auth_request()
+# Force SAME_DEVICE (session-bound) via referer criteria; bare mobile UA is SD-CUA.
 headers_mobile = {
     "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 9_1 like Mac OS X) AppleWebKit/601.1.46 (KHTML, like Gecko) Version/9.0 Mobile/13B137 Safari/601.1",
+    "Sec-Fetch-Site": "cross-site",
+    "Referer": "https://eudi-wallet.example.org/",
 }
 request_uri = ""
 

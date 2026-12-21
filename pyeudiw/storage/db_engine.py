@@ -382,6 +382,9 @@ class DBEngine(BaseStorage, BaseCache, BaseLogger):
     def get_by_state(self, state: str) -> Union[dict, None]:
         return self.get_by_state_and_session_id(state=state)
 
+    def get_by_request_id(self, request_id: str) -> Union[dict, None]:
+        return self.get("get_by_request_id", request_id)
+
     def get_by_nonce_state(self, state: str, nonce: str) -> Union[dict, None]:
         return self.get("get_by_nonce_state", state=state, nonce=nonce)
 

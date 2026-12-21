@@ -387,6 +387,18 @@ class BaseStorage(BaseDB):
         """
         raise NotImplementedError()
 
+    def get_by_request_id(self, request_id: str) -> Union[dict, None]:
+        """
+        Get a session by the one-time request_uri identifier.
+
+        :param request_id: the unguessable request_uri query value.
+        :type request_id: str
+
+        :returns: the session.
+        :rtype: Union[dict, None]
+        """
+        raise NotImplementedError()
+
     def get_by_nonce_state(self, state: str, nonce: str) -> Union[dict, None]:
         """
         Get a session by nonce and state.
