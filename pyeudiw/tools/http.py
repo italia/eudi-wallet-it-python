@@ -1,4 +1,5 @@
 import asyncio
+import copy
 
 import aiohttp
 import logging
@@ -111,6 +112,9 @@ async def http_get_async(
     :returns: the list of responses
     :rtype: list[requests.Response]
     """
+    # Work on a copy: callers keep and reuse httpc_params for sync requests,
+    # where an aiohttp.ClientTimeout is not a valid timeout.
+    httpc_params = copy.deepcopy(httpc_params)
     if not isinstance(httpc_params["session"]["timeout"], aiohttp.ClientTimeout):
         httpc_params["session"]["timeout"] = aiohttp.ClientTimeout(
             total=httpc_params["session"]["timeout"]
