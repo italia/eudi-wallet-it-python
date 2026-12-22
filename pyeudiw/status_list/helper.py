@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Optional
 
 from pyeudiw.status_list import (
@@ -12,6 +13,36 @@ from pyeudiw.status_list.exceptions import (
 )
 from pyeudiw.tools.http import http_get_sync, DEFAULT_HTTPC_PARAMS
 from pyeudiw.tools.utils import iat_now
+
+# IT-Wallet requires the status claim "only if the Digital Credential is
+# long-lived" (credential-data-model). The specification gives no figure;
+# 24 hours is the bound it uses for short-lived Status List Tokens and
+# Access Certificates.
+SHORT_LIVED_CREDENTIAL_MAX_SECONDS = 24 * 60 * 60
+
+
+def is_status_required(
+    issued_at: int | float | datetime | None,
+    expires_at: int | float | datetime | None,
+) -> bool:
+    """
+    Tell whether a credential must carry a status claim.
+
+    A credential is short-lived, and may omit the status claim, only when both
+    validity bounds are known and at most SHORT_LIVED_CREDENTIAL_MAX_SECONDS
+    apart. Missing or unparsable bounds count as long-lived.
+
+    :param issued_at: start of validity (``iat``/``nbf`` or mdoc ``validFrom``)
+    :param expires_at: end of validity (``exp`` or mdoc ``validUntil``)
+    :returns: True if the status claim is required
+    """
+    try:
+        start = issued_at.timestamp() if isinstance(issued_at, datetime) else float(issued_at)
+        end = expires_at.timestamp() if isinstance(expires_at, datetime) else float(expires_at)
+    except (TypeError, ValueError):
+        return True
+    return not (0 <= end - start <= SHORT_LIVED_CREDENTIAL_MAX_SECONDS)
+
 
 class StatusListTokenHelper:
     def __init__(

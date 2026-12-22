@@ -1,4 +1,5 @@
 import zlib
+from datetime import datetime, timezone
 
 import pytest
 from pycose.headers import KID, Algorithm
@@ -18,7 +19,7 @@ from pyeudiw.status_list.exceptions import (
     InvalidTokenFormatError,
     PositionOutOfRangeError,
 )
-from pyeudiw.status_list.helper import StatusListTokenHelper
+from pyeudiw.status_list.helper import StatusListTokenHelper, is_status_required
 from pyeudiw.tests.settings import DEFAULT_X509_LEAF_JWK
 
 
@@ -289,3 +290,29 @@ def _cwt_token_payload(
         assert isinstance(msg, Sign1Message)
         assert msg.signature is not None
         assert len(msg.signature) > 0
+
+
+@pytest.mark.parametrize(
+    "issued_at, expires_at, required",
+    [
+        (1_000, 1_000 + 24 * 3600, False),
+        (1_000, 1_000 + 24 * 3600 + 1, True),
+        (1_000, 1_000 + 60, False),
+        (1_000, 900, True),
+        (None, 1_000, True),
+        (1_000, None, True),
+        ("x", 1_000, True),
+        (
+            datetime(2026, 1, 1, tzinfo=timezone.utc),
+            datetime(2026, 1, 1, 12, tzinfo=timezone.utc),
+            False,
+        ),
+        (
+            datetime(2026, 1, 1, tzinfo=timezone.utc),
+            datetime(2026, 1, 3, tzinfo=timezone.utc),
+            True,
+        ),
+    ],
+)
+def test_is_status_required(issued_at, expires_at, required):
+    assert is_status_required(issued_at, expires_at) is required

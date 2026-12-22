@@ -17,7 +17,7 @@ from pyeudiw.satosa.backends.openid4vp.exceptions import (
     MdocCborValidationError,
     VPRevoked,
 )
-from pyeudiw.status_list.helper import StatusListTokenHelper
+from pyeudiw.status_list.helper import StatusListTokenHelper, is_status_required
 from pyeudiw.x509.verify import get_issuer_from_x5c
 
 def openid4vp_handover_info_hash(
@@ -254,7 +254,13 @@ class VpMDocCbor(BaseVPParser):
             raise MdocCborValidationError("Credential is expired")
 
         for document in mdoc.documents:
-            status = document.issuersigned.issuer_auth.payload_as_dict.get("status")
+            mso = document.issuersigned.issuer_auth.payload_as_dict
+            status = mso.get("status")
+            validity = mso.get("validityInfo") or {}
+            if status is None and not is_status_required(
+                validity.get("validFrom"), validity.get("validUntil")
+            ):
+                continue
             if not isinstance(status, dict) or "status_list" not in status:
                 raise VPRevoked("credential status list is missing")
 

@@ -37,6 +37,7 @@ def issue_sd_jwt(
     status_list: bool = False,
     idx: int = 1,
     invalid_trust_chain: bool = False,
+    exp_minutes: int | None = None,
 ) -> dict:
     settings = CREDENTIAL_ISSUER_CONF
     settings["issuer"] = leaf_cred["sub"]
@@ -45,7 +46,7 @@ def issue_sd_jwt(
     claims = {
         "iss": settings["issuer"],
         "iat": iat_now(),
-        "exp": exp_from_now(settings["default_exp"]),
+        "exp": exp_from_now(exp_minutes or settings["default_exp"]),
     }  # in seconds
 
     issuer_jwk = leaf_cred_jwk.serialize(private=True)
@@ -212,6 +213,20 @@ def test_handler_correct_validation():
     )
 
     vp_token = issue_sd_jwt(aud, nonce)
+
+    # Short-lived (default_exp minutes): the status claim is not required.
+    ps.validate(vp_token, aud, nonce)
+
+
+def test_long_lived_credential_without_status_rejected():
+    nonce = str(uuid.uuid4())
+    aud = str(uuid.uuid4())
+
+    ps = VpVcSdJwtParserVerifier(
+        trust_evaluator=trust_ev, sig_alg_supported=["ES256", "ES384", "ES512"]
+    )
+
+    vp_token = issue_sd_jwt(aud, nonce, exp_minutes=24 * 60 + 1)
 
     with pytest.raises(VPRevoked, match="credential status list is missing"):
         ps.validate(vp_token, aud, nonce)

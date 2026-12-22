@@ -8,7 +8,7 @@ from pyeudiw.satosa.backends.openid4vp.exceptions import (
 from pyeudiw.sd_jwt.schema import VerifierChallenge
 from pyeudiw.sd_jwt.sd_jwt import SdJwt
 from pyeudiw.sd_jwt.vc_verifier import SdJwtVcVerificationOptions, SdJwtVcVerifier
-from pyeudiw.status_list.helper import StatusListTokenHelper
+from pyeudiw.status_list.helper import StatusListTokenHelper, is_status_required
 from pyeudiw.trust.dynamic import CombinedTrustEvaluator
 
 
@@ -62,6 +62,10 @@ class VpVcSdJwtParserVerifier(BaseVPParser):
 
         payload = decode_jwt_payload(token)
         status = payload.get("status") if isinstance(payload, dict) else None
+        if status is None and not is_status_required(
+            payload.get("iat"), payload.get("exp")
+        ):
+            return
         if not isinstance(status, dict) or "status_list" not in status:
             raise VPRevoked("credential status list is missing")
 

@@ -247,6 +247,22 @@ def test_handler_correct_validation():
         )
 
 
+def test_short_lived_mdoc_without_status_accepted(monkeypatch):
+    from pymdoccbor import settings as pymdoccbor_settings
+
+    # validUntil = signing time + 1 hour: short-lived, status not required.
+    monkeypatch.setattr(pymdoccbor_settings, "PYMDOC_EXP_DELTA_HOURS", 1)
+    vp_token, _ = issue_mdoc_cbor()
+    ps = VpMDocCbor(trust_evaluator=_trust_evaluator_returning_leaf(vp_token))
+
+    ps.validate(
+        vp_token,
+        VERIFIER_ID,
+        VERIFIER_NONCE,
+        response_uri=RESPONSE_URI,
+    )
+
+
 def test_openid4vp_handover_matches_spec_example():
     public_jwk = {
         "kty": "EC",
