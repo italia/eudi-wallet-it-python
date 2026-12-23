@@ -1,8 +1,10 @@
 import zlib
+from unittest.mock import patch
 
 import pytest
 from pycose.headers import KID, Algorithm
 from pycose.messages import Sign1Message
+from requests import Response
 
 from pyeudiw.jwt.jws_helper import JWSHelper
 from pyeudiw.status_list import (
@@ -53,6 +55,45 @@ def test_StausListHelper_cwt_parsing():
     assert helper.ttl == 43200
     assert helper.iat == 1686920170
     assert helper.sub == "https://example.com/statuslists/1"
+
+
+# Status List Token in CWT format from draft-ietf-oauth-status-list, hex encoded
+_SPEC_CWT_HEX = (
+    "d2845820a2012610781a6170706c69636174696f6e2f7374617475736c6973742b637774a1044231325850a502782168747470733a2f2f6578616d706c652e636f6d2f7374617475736c697374732f31061a648c5bea041a8898dfea19fffe19a8c019fffda2646269747301636c73744a78dadbb918000217015d584027d5535dfe0a33291cc9bfb41053ad2493c49d1ee4635e12548a79bac92916845fee76799c42762f928441c5c344e3612381e0cf88f2f160b3e1f97728ec8403"
+)
+
+
+def test_StatusListHelper_cwt_parsing_raw_bytes():
+    helper = StatusListTokenHelper.from_token(bytes.fromhex(_SPEC_CWT_HEX))
+
+    assert helper.get_status(0) == 1
+    assert helper.get_status(1) == 0
+    assert helper.get_status(3) == 1
+    assert helper.sub == "https://example.com/statuslists/1"
+
+
+@pytest.mark.parametrize(
+    "content_type, content",
+    [
+        ("application/statuslist+cwt", bytes.fromhex(_SPEC_CWT_HEX)),
+        ("application/statuslist+cwt", _SPEC_CWT_HEX.encode()),
+        ("application/json", _SPEC_CWT_HEX.encode()),
+    ],
+)
+def test_StatusListHelper_from_status_cwt(content_type, content):
+    response = Response()
+    response.status_code = 200
+    response.headers["Content-Type"] = content_type
+    response._content = content
+    status = {"status_list": {"idx": 0, "uri": "https://example.com/statuslists/1"}}
+
+    with patch(
+        "pyeudiw.status_list.helper.http_get_sync", return_value=[response]
+    ):
+        helper = StatusListTokenHelper.from_status(status)
+
+    assert helper.get_status(0) == 1
+    assert helper.get_status(1) == 0
 
 
 def test_StatusListHelper_2bit():
