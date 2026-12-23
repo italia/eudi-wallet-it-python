@@ -1,4 +1,5 @@
 import zlib
+from binascii import Error as BinasciiError
 from binascii import hexlify, unhexlify
 from typing import Any, Literal, Optional, Tuple, Union
 
@@ -145,15 +146,23 @@ def decode_cwt_status_list_token(token: bytes) -> tuple[bool, dict, dict, int, b
     """
     Decode a CWT status list token.
 
-    :param token: The CWT status list token.
-    :type token: bytes
+    :param token: The CWT status list token, either as raw CBOR bytes (the
+        format served with the ``application/statuslist+cwt`` media type) or
+        hex encoded.
+    :type token: bytes | str
 
     :return: A tuple containing the parsing status, the header, payload, bits, and status list.
     :rtype: tuple[dict, dict, int, bytes]
     """
 
     try:
-        data = cbor2.loads(unhexlify(token))
+        try:
+            raw = unhexlify(token)
+        except (BinasciiError, ValueError, TypeError):
+            if not isinstance(token, (bytes, bytearray)):
+                raise
+            raw = bytes(token)
+        data = cbor2.loads(raw)
         header = _loads_cbor_data(data, 0)
 
         if header[16] != "application/statuslist+cwt":

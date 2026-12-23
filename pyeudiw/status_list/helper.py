@@ -1,6 +1,7 @@
 from typing import Optional
 
 from pyeudiw.status_list import (
+    STATUS_LIST_CWT,
     decode_cwt_status_list_token,
     decode_jwt_status_list_token,
 )
@@ -183,6 +184,12 @@ class StatusListTokenHelper:
         except Exception as e:
             raise StatusListRetrievalError(f"Failed to retrieve status list token: {e}")
 
-        token = status_token[0].text
+        response = status_token[0]
+        content_type = response.headers.get("Content-Type", "")
+        if content_type.split(";")[0].strip().lower() == STATUS_LIST_CWT:
+            # A CWT status list is binary CBOR, decoding it as text corrupts it
+            token = response.content
+        else:
+            token = response.text
 
         return StatusListTokenHelper.from_token(token)
