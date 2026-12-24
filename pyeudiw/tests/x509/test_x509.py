@@ -1,9 +1,12 @@
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from ipaddress import IPv4Network
 from ssl import DER_cert_to_PEM_cert
 from typing import Any
 
 from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 
 from pyeudiw.x509.chain_builder import ChainBuilder
 from pyeudiw.x509.verify import (
@@ -189,6 +192,31 @@ def test_chain_issuer():
 
     assert issuer == "leaf.example.it"
     assert trust_anchor == "ca.example.com"
+
+
+def test_chain_issuer_without_san():
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name(
+        [
+            x509.NameAttribute(NameOID.COMMON_NAME, "issuer.example.it"),
+            x509.NameAttribute(NameOID.COUNTRY_NAME, "IT"),
+        ]
+    )
+    now = datetime.now(timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now)
+        .not_valid_after(now + timedelta(days=1))
+        .sign(key, hashes.SHA256())
+    )
+    chain = [cert.public_bytes(serialization.Encoding.PEM).decode()]
+
+    assert get_issuer_from_x5c(chain) == "C=IT,CN=issuer.example.it"
+    assert get_trust_anchor_from_x5c(chain) == "C=IT,CN=issuer.example.it"
 
 
 def test_certificate_binds_entity_id():
