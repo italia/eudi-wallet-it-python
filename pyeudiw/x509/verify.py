@@ -416,7 +416,10 @@ def get_get_subject_name(der: bytes) -> Optional[str]:
     cert = load_der_x509_certificate(der)
 
     # get san dns name
-    san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName)
+    try:
+        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName)
+    except x509.ExtensionNotFound:
+        san = None
 
     if san:
         dns = san.value.get_values_for_type(x509.DNSName)
