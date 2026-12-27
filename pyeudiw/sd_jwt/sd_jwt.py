@@ -388,6 +388,10 @@ def _unpack_json_array(
     for element in claims:
         if _is_element_leaf(element):
             digest: str = element[SD_LIST_PREFIX]
+            if digest in processed_digests:
+                raise ValueError(f"duplicate hash found in SD-JWT: {digest}")
+            processed_digests.append(digest)
+
             if digest in decoded_disclosures_by_digest:
                 _, value = decoded_disclosures_by_digest[digest]
                 result.append(
